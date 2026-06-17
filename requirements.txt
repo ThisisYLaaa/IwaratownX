@@ -1,0 +1,12 @@
+# 项目依赖
+
+# GUI框架
+PyQt5
+
+# 网络请求和解析
+beautifulsoup4
+cloudscraper
+DrissionPage
+yt-dlp
+requests
+urllib3
