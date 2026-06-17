@@ -215,7 +215,7 @@ class MainWindow(QMainWindow):
         for video in self.video_list:
             if video.author not in favor_authors:
                 continue
-            video_path: str = os.path.join(video.download_path, video.stitle)
+            video_path = os.path.join(video.download_path, video.stitle)
             if not os.path.exists(video_path):
                 counts[video.author] = counts.get(video.author, 0) + 1
 
