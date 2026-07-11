@@ -1,4 +1,4 @@
-# 项目依赖
+# IwaratownX 项目依赖
 
 # GUI框架
 PyQt5
@@ -10,3 +10,13 @@ DrissionPage
 yt-dlp
 requests
 urllib3
+
+# 日志和界面美化
+colorama
+
+# Windows系统API（Windows平台必需）
+pywin32
+
+# 测试框架
+pytest
+pytest-qt

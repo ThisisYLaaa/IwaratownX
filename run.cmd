@@ -1,0 +1,1 @@
+".dependence\python\Scripts\python.exe" run_gui.py
