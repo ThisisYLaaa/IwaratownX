@@ -22,9 +22,6 @@ yt-dlp>=2023.7.6
 # 终端彩色日志
 colorama>=0.4.6
 
-# Windows 系统 API：密钥校验用到 win32api / win32security / win32service，配置读注册表用 winreg
-pywin32>=306; sys_platform == "win32"
-
 # ---- 可选：测试 ----
 # 仓库内暂无自动化测试用例，需要时再装：
 # pytest

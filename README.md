@@ -22,7 +22,7 @@ Iwara（iwara.tv）视频检索与下载的 Windows 桌面客户端：用关键�
 
 ## 环境要求
 
-- Windows 10 / 11（密钥校验模块依赖 `win32api` / `win32security` / `win32service` 与注册表，其他平台不可用）
+- Windows 10 / 11（未在其它平台验证）
 - Python 3.8+（开发环境为 3.12）
 
 ## 安装
@@ -45,8 +45,7 @@ python run_gui.py
 
 | 入口 | 作用 | 说明 |
 | --- | --- | --- |
-| `run_gui.py` | 直接拉起 GUI | **日常使用的主入口**，跳过授权密钥校验 |
-| `start.py` | 先校验授权密钥，通过后再拉起 GUI | 发行版入口，需要同目录 `key.txt` |
+| `run_gui.py` | 直接拉起 GUI | **主入口**，也是唯一的图形入口 |
 | `test_login.py` | 手动跑一次 Iwara 登录 | 连通性自测，凭据只从环境变量读取 |
 
 > 请**在项目根目录**启动：`api_client` 是以根目录为 `sys.path` 顶层模块导入的。
@@ -70,7 +69,6 @@ python run_gui.py
 | `iwtx_st_<版本>.json` | 设置：数据源、下载路径、线程数、收藏夹、Iwara 账号 | 否（已在 `.gitignore`） |
 | `iwtx_cache_<版本>.json` | 视频元数据缓存 | 否 |
 | `favor_counts_<版本>.json` | 各作者未下载数量缓存 | 否 |
-| `key.txt` | `start.py` 使用的授权密钥 | 否 |
 | `*.part` | 下载中的临时文件（断点续传用） | 否 |
 
 默认下载目录（可在设置里改）：`~/Hanime1_Downloads`、`~/Iwara_Downloads`。
@@ -113,7 +111,6 @@ python run_gui.py
 ```
 IwaratownX/
 ├─ run_gui.py            # 主入口
-├─ start.py              # 带密钥校验的发行入口
 ├─ test_login.py         # 登录连通性自测
 ├─ run.cmd               # Windows 启动脚本
 ├─ api_client.py         # Iwara API 客户端（登录 / 搜索 / 下载）
@@ -122,7 +119,7 @@ IwaratownX/
 │  ├─ core/              # 搜索、下载、缓存、设置、浏览器引擎
 │  ├─ models/            # VideoHanime1 / VideoIwara 数据模型
 │  ├─ ui/                # 主窗口、设置、收藏夹、登录窗口
-│  └─ utils/             # 日志、单例、密钥校验
+│  └─ utils/             # 日志、单例
 └─ QTWin11/              # 主题样式表
 ```
 
