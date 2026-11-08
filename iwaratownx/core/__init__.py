@@ -24,15 +24,25 @@ def get_browser_engine():
 
 def get_search_engine():
     """获取搜索引擎单例"""
+    source = get_settings_manager().settings.get("source", "hanime1")
+    if source == "iwara":
+        from iwaratownx.core.iwara_search_engine import (
+            get_iwara_search_engine as _get,
+        )
+        return _get()
     from iwaratownx.core.search_engine import get_search_engine as _get
-
     return _get()
 
 
 def get_download_engine():
     """获取下载引擎单例"""
+    source = get_settings_manager().settings.get("source", "hanime1")
+    if source == "iwara":
+        from iwaratownx.core.iwara_download_engine import (
+            get_iwara_download_engine as _get,
+        )
+        return _get()
     from iwaratownx.core.download_engine import get_download_engine as _get
-
     return _get()
 
 

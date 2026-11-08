@@ -38,6 +38,7 @@ MAX_THREAD: int = 5
 # ============================================================
 HOSTNAME: str = "https://hanime1.me"
 DOWNLOAD_PATH: str = os.path.join(os.path.expanduser("~"), "Hanime1_Downloads")
+IWARA_DOWNLOAD_PATH: str = os.path.join(os.path.expanduser("~"), "Iwara_Downloads")
 
 
 class ElementTags:
@@ -53,10 +54,14 @@ class ElementTags:
 
 # 默认设置字典（用于初始化或重置配置）
 DEFAULT_SETTINGS: dict = {
+    "source": "hanime1",
     "hostname": HOSTNAME,
     "download_path": DOWNLOAD_PATH,
+    "iwara_download_path": IWARA_DOWNLOAD_PATH,
     "max_page": MAX_PAGE,
     "max_threads": MAX_THREAD,
+    "iwara_email": "",
+    "iwara_password": "",
     "favor": {
         "hanime1": []
     }
