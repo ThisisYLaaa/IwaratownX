@@ -133,3 +133,70 @@ class VideoHanime1:
         self.stitle = f"[{self.date}]{self.title}.mp4"
         get_cache_manager().set_cache([self])
         return True
+
+
+class VideoIwara:
+    """Iwara视频数据模型
+    
+    封装Iwara API返回的视频元数据，与VideoHanime1保持相同接口，
+    以便在主界面中统一使用。
+    
+    :param data: Iwara API返回的视频数据字典
+    :param download_path: 下载保存路径
+    """
+
+    def __init__(self, data: dict, download_path: str = "") -> None:
+        self.source = "iwara"
+        self.id: str = data["id"]
+        self.title: str = data.get("title", "")
+        # 清理标题中的非法文件名字符
+        self.title = re.sub(r'[\/*?:"<>|]', "_", self.title)
+
+        user_info = data.get("user", {})
+        self.author: str = user_info.get("name", "Unknown")
+        self.author_id: str = user_info.get("id", "")
+        self.author_username: str = user_info.get("username", "")
+
+        file_info = data.get("file", {})
+        self.file_id: str = file_info.get("id", "")
+        self.duration: int = file_info.get("duration", 0)  # seconds
+        self.file_size: int = file_info.get("size", 0)
+        self.file_width: int = file_info.get("width", 0)
+        self.file_height: int = file_info.get("height", 0)
+
+        self.view: int = data.get("numViews", 0)
+        self.likes: int = data.get("numLikes", 0)
+        self.comments: int = data.get("numComments", 0)
+        self.rating: str = data.get("rating", "")
+        self.thumbnail: int = data.get("thumbnail", 0)
+        self.slug: str = data.get("slug", "")
+
+        # 日期 (ISO格式 → YYYY-MM-DD)
+        created_at: str = data.get("createdAt", "")
+        self.date: str = created_at[:10] if created_at else ""
+
+        # URL
+        self.direct_url: str = f"https://www.iwara.tv/video/{self.id}"
+        self.parent_url: str = f"https://www.iwara.tv/user/{self.author_username}"
+
+        # 标签
+        self.tags: list = [tag["id"] for tag in data.get("tags", [])]
+
+        # 下载路径
+        from iwaratownx.core import get_settings_manager
+        base_path = download_path or get_settings_manager().settings.get(
+            "iwara_download_path",
+            os.path.join(os.path.expanduser("~"), "Iwara_Downloads")
+        )
+        self.download_path: str = os.path.join(base_path, self.author)
+
+        # 保存文件名
+        self.stitle: str = "no_date"
+        if self.date:
+            self.stitle = f"[{self.date}]{self.title}.mp4"
+        else:
+            self.stitle = f"{self.title}.mp4"
+
+    def get(self, key: str, default: str = "") -> str:
+        """获取视频属性值"""
+        return self.__dict__.get(key, default)

@@ -31,16 +31,20 @@ class SearchEngine:
     """
 
     @staticmethod
-    def search_video(keyword: str) -> List[VideoHanime1]:
+    def search_video(keyword: str, strict: bool = False) -> List[VideoHanime1]:
         """搜索视频
         
         根据关键词搜索Hanime1视频，自动遍历所有结果页。
         
         :param keyword: 搜索关键词
+        :param strict: 严格模式（Hanime1中将关键词包装为[关键词]）
         :return: VideoHanime1对象列表
         """
         from iwaratownx.core.data_manager import get_data_manager
         from iwaratownx.core.cache_manager import get_cache_manager
+
+        if strict:
+            keyword = f"[{keyword}]"
 
         search_url: str = urljoin(HOSTNAME, "/search")
         params: Dict[str, str] = {
@@ -60,7 +64,7 @@ class SearchEngine:
             cache_manager = get_cache_manager()
 
             for _ in range(MAX_PAGE):
-                params["page"] = current_page
+                params["page"] = str(current_page)
                 full_url = f"{search_url}?{urlencode(params)}"
                 logger.info(f"获取搜索结果：第 {current_page} 页")
 
@@ -117,7 +121,7 @@ class SearchEngine:
     @staticmethod
     def _parse_single_video(
         container: BeautifulSoup, request_url: str, params: Dict[str, str]
-    ) -> VideoHanime1:
+    ) -> VideoHanime1|None:
         """解析单个视频容器
         
         :param container: 视频容器的BeautifulSoup元素
@@ -173,7 +177,7 @@ class SearchEngine:
         )
 
 
-def get_search_engine() -> SearchEngine:
+def get_search_engine():
     """获取搜索引擎单例实例
     
     :return: SearchEngine实例
