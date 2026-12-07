@@ -300,8 +300,8 @@ class VideoStatusDelegate(QStyledItemDelegate):
         task: Optional[DownloadTask] = index.data(ROLE_TASK)
 
         r = option.rect
-        pill_w = min(92.0, max(66.0, r.width() - 16.0))
-        pill_h = 24.0
+        pill_w = min(88.0, max(62.0, r.width() - 16.0))
+        pill_h = 20.0
         pill_rect = QRectF(
             r.x() + (r.width() - pill_w) / 2.0,
             r.y() + (r.height() - pill_h) / 2.0,

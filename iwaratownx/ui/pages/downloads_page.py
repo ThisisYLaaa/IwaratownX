@@ -66,8 +66,8 @@ class DownloadTaskCard(QFrame):
         self._palette = palette
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(6)
 
         # 第一行：标题 + 平台标签 + 操作按钮
         top_row = QHBoxLayout()
@@ -263,7 +263,7 @@ class DownloadsPage(QWidget):
         self.list_container = QWidget()
         self.list_layout = QVBoxLayout(self.list_container)
         self.list_layout.setContentsMargins(0, 0, 6, 0)
-        self.list_layout.setSpacing(10)
+        self.list_layout.setSpacing(8)
         self.list_layout.addStretch()
         self.scroll.setWidget(self.list_container)
         self.stack.addWidget(self.scroll)

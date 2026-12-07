@@ -199,7 +199,7 @@ def build_stylesheet(p: ThemePalette) -> str:
         color: {p.text};
         border: 1px solid {p.border};
         border-radius: 9px;
-        padding: 7px 14px;
+        padding: 6px 12px;
         font-weight: 500;
     }}
     QPushButton:hover {{
@@ -247,6 +247,13 @@ def build_stylesheet(p: ThemePalette) -> str:
         color: {p.text};
     }}
 
+    QPushButton[compact="true"] {{
+        padding: 2px 10px;
+        border-radius: 6px;
+        font-size: 12px;
+        min-height: 20px;
+    }}
+
     QPushButton[variant="danger"] {{
         background-color: {p.danger_soft};
         color: {p.danger};
@@ -276,9 +283,22 @@ def build_stylesheet(p: ThemePalette) -> str:
         font-size: 14px;
     }}
 
+    QComboBox {{
+        padding-right: 28px;
+    }}
     QComboBox::drop-down {{
-        border: none;
+        subcontrol-origin: padding;
+        subcontrol-position: top right;
         width: 24px;
+        border: none;
+        border-left: 1px solid {p.border};
+    }}
+    QComboBox::down-arrow {{
+        width: 0px;
+        height: 0px;
+        border-left: 4px solid transparent;
+        border-right: 4px solid transparent;
+        border-top: 5px solid {p.text_muted};
     }}
     QComboBox QAbstractItemView {{
         background-color: {p.bg_card};
@@ -300,24 +320,28 @@ def build_stylesheet(p: ThemePalette) -> str:
         outline: 0;
     }}
     QTableView::item {{
-        padding: 6px 10px;
+        padding: 2px 10px;
         border-bottom: 1px solid {p.border};
     }}
     QTableView::item:selected {{
         background-color: {p.selection_bg};
         color: {p.text};
     }}
-    QTableView::item:hover {{
-        background-color: {p.bg_hover};
-    }}
     QHeaderView::section {{
         background-color: {p.bg_card_alt};
         color: {p.text_muted};
         border: none;
         border-bottom: 1px solid {p.border};
-        padding: 9px 10px;
+        padding: 6px 12px;
         font-size: 12px;
         font-weight: 600;
+    }}
+    QHeaderView::up-arrow, QHeaderView::down-arrow {{
+        subcontrol-origin: padding;
+        subcontrol-position: right center;
+        padding-right: 6px;
+        width: 9px;
+        height: 9px;
     }}
 
     /* 滚动区域与极简滚动条 */

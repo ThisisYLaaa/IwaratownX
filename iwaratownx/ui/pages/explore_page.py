@@ -158,19 +158,20 @@ class ExplorePage(QWidget):
 
         # 本地筛选 & 操作工具栏
         action_row = QHBoxLayout()
-        action_row.setSpacing(10)
+        action_row.setSpacing(8)
 
         self.filter_input = QLineEdit()
-        self.filter_input.setPlaceholderText("筛选当前结果（标题 / 作者 / 日期）...")
+        self.filter_input.setPlaceholderText("筛选标题/作者...")
         self.filter_input.setClearButtonEnabled(True)
-        self.filter_input.setMaximumWidth(260)
+        self.filter_input.setMinimumWidth(145)
+        self.filter_input.setMaximumWidth(220)
         action_row.addWidget(self.filter_input)
 
         self.status_filter = SegmentedSwitch(
             [("all", "全部"), ("undownloaded", "未下载"), ("downloaded", "已下载")],
             palette=self._palette,
         )
-        self.status_filter.setFixedWidth(240)
+        self.status_filter.setFixedWidth(228)
         action_row.addWidget(self.status_filter)
 
         action_row.addStretch()
@@ -240,11 +241,13 @@ class ExplorePage(QWidget):
         self.table_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table_view.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table_view.verticalHeader().setVisible(False)
-        self.table_view.verticalHeader().setDefaultSectionSize(42)
+        self.table_view.verticalHeader().setMinimumSectionSize(28)
+        self.table_view.verticalHeader().setDefaultSectionSize(30)
         self.table_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         header = self.table_view.horizontalHeader()
         header.setStretchLastSection(False)
+        header.setSortIndicatorShown(True)
         header.setSectionResizeMode(COL_DATE, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(COL_TITLE, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(COL_AUTHOR, QHeaderView.ResizeMode.Interactive)
@@ -477,13 +480,13 @@ class ExplorePage(QWidget):
         author = self._primary_author()
         if not author:
             self.btn_toggle_favor.setText("☆ 收藏作者")
+            self.btn_toggle_favor.setToolTip("")
             self.btn_toggle_favor.setEnabled(False)
             return
         self.btn_toggle_favor.setEnabled(True)
         is_fav = get_settings_manager().is_favorite(self._current_source, author)
-        self.btn_toggle_favor.setText(
-            f"★ 已收藏 ({author})" if is_fav else f"☆ 收藏 ({author})"
-        )
+        self.btn_toggle_favor.setText("★ 已收藏" if is_fav else "☆ 收藏作者")
+        self.btn_toggle_favor.setToolTip(f"当前作者: {author}")
 
     def _on_toggle_favorite(self) -> None:
         author = self._primary_author()

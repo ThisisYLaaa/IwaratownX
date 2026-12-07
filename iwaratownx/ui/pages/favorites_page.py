@@ -193,14 +193,15 @@ class FavoritesPage(QWidget):
         self.table.setShowGrid(False)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.table.verticalHeader().setMinimumSectionSize(28)
+        self.table.verticalHeader().setDefaultSectionSize(30)
 
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(1, 130)
-        self.table.setColumnWidth(2, 148)
+        self.table.setColumnWidth(1, 120)
+        self.table.setColumnWidth(2, 144)
 
         root.addWidget(self.table, 1)
 
@@ -267,12 +268,17 @@ class FavoritesPage(QWidget):
 
             # 操作列按钮
             ops = QWidget()
+            ops.setStyleSheet("background: transparent;")
             ops_layout = QHBoxLayout(ops)
-            ops_layout.setContentsMargins(6, 4, 6, 4)
+            ops_layout.setContentsMargins(6, 2, 6, 2)
             ops_layout.setSpacing(6)
+            ops_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             btn_search = QPushButton("搜索")
             btn_search.setProperty("variant", "ghost")
+            btn_search.setProperty("compact", "true")
+            btn_search.setFixedHeight(24)
+            btn_search.setMinimumWidth(48)
             btn_search.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_search.clicked.connect(
                 lambda _=False, a=author: self.search_author_requested.emit(
@@ -283,6 +289,9 @@ class FavoritesPage(QWidget):
 
             btn_rm = QPushButton("移除")
             btn_rm.setProperty("variant", "ghost")
+            btn_rm.setProperty("compact", "true")
+            btn_rm.setFixedHeight(24)
+            btn_rm.setMinimumWidth(48)
             btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_rm.clicked.connect(
                 lambda _=False, a=author: self._remove_author(a)
