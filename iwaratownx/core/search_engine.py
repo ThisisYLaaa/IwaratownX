@@ -1,20 +1,21 @@
-"""搜索引擎模块
-负责Hanime1视频搜索功能，支持分页和多关键词搜索。
+"""Hanime1 搜索引擎模块
+负责 Hanime1 视频搜索、结果解析、繁体/简体播放量解析与延迟批量缓存。
 """
 
+from __future__ import annotations
+
 import re
-from typing import List, Dict
+import threading
+from typing import Callable, Dict, List, Optional
 from urllib.parse import urlencode, urljoin
 
-from bs4 import BeautifulSoup
-
 import urllib3
+from bs4 import BeautifulSoup
 
 from iwaratownx.config.settings import HOSTNAME, MAX_PAGE, MAX_VIDEOS_PER_PAGE
 from iwaratownx.models.video import VideoHanime1
 from iwaratownx.utils import get_logger, singleton
 
-# 禁用不安全的HTTPS请求警告
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 logger = get_logger("SearchEngine")
@@ -22,33 +23,40 @@ logger = get_logger("SearchEngine")
 
 @singleton
 class SearchEngine:
-    """搜索引擎（单例模式）
-    
-    提供Hanime1网站的视频搜索功能，支持：
-    - 关键词搜索
-    - 自动分页获取
-    - 结果缓存
-    """
+    """Hanime1 搜索引擎（单例模式）。"""
 
     @staticmethod
-    def search_video(keyword: str, strict: bool = False) -> List[VideoHanime1]:
-        """搜索视频
-        
-        根据关键词搜索Hanime1视频，自动遍历所有结果页。
-        
+    def search_video(
+        keyword: str,
+        strict: bool = False,
+        progress_callback: Optional[Callable[[int, int, int], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> List[VideoHanime1]:
+        """根据关键词搜索 Hanime1 视频并自动翻页。
+
         :param keyword: 搜索关键词
-        :param strict: 严格模式（Hanime1中将关键词包装为[关键词]）
-        :return: VideoHanime1对象列表
+        :param strict: 严格模式（包装为 ``[关键词]``）
+        :param progress_callback: 可选回调 ``callback(current_page, max_page, total_found)``
+        :param cancel_event: 可选取消事件
         """
-        from iwaratownx.core.data_manager import get_data_manager
         from iwaratownx.core.cache_manager import get_cache_manager
+        from iwaratownx.core.data_manager import get_data_manager
+        from iwaratownx.core.settings_manager import get_settings_manager
 
-        if strict:
-            keyword = f"[{keyword}]"
+        query = keyword.strip()
+        if not query:
+            return []
+        if strict and not (query.startswith("[") and query.endswith("]")):
+            query = f"[{query}]"
 
-        search_url: str = urljoin(HOSTNAME, "/search")
+        settings = get_settings_manager().settings
+        hostname = str(settings.get("hostname", HOSTNAME) or HOSTNAME).rstrip("/")
+        max_page = int(settings.get("max_page", MAX_PAGE) or MAX_PAGE)
+        max_page = max(1, min(max_page, 100))
+
+        search_url: str = urljoin(hostname + "/", "search")
         params: Dict[str, str] = {
-            "query": keyword,
+            "query": query,
             "type": "",
             "genre": "",
             "sort": "最新上市",
@@ -57,129 +65,150 @@ class SearchEngine:
         }
 
         video_list: List[VideoHanime1] = []
-        current_page: int = 1
+        seen_urls: set[str] = set()
+        data_manager = get_data_manager()
+        cache_manager = get_cache_manager()
 
         try:
-            data_manager = get_data_manager()
-            cache_manager = get_cache_manager()
+            for current_page in range(1, max_page + 1):
+                if cancel_event and cancel_event.is_set():
+                    logger.info("Hanime1 搜索已取消")
+                    break
 
-            for _ in range(MAX_PAGE):
-                params["page"] = str(current_page)
-                full_url = f"{search_url}?{urlencode(params)}"
-                logger.info(f"获取搜索结果：第 {current_page} 页")
+                page_params = dict(params, page=str(current_page))
+                full_url = f"{search_url}?{urlencode(page_params)}"
+                logger.info(f"获取 Hanime1 搜索结果: 第 {current_page} 页")
 
-                try:
-                    soup = data_manager.get_soup(full_url)
-                    if not soup:
-                        continue
+                soup = data_manager.get_soup(full_url)
+                if not soup:
+                    break
 
-                    page_videos = SearchEngine._parse_search_results(
-                        soup, full_url, params
-                    )
-                    video_list.extend(page_videos)
-                    cache_manager.set_cache(page_videos)
+                page_videos = SearchEngine._parse_search_results(soup, full_url)
+                new_videos: List[VideoHanime1] = []
+                for v in page_videos:
+                    if v.direct_url not in seen_urls:
+                        seen_urls.add(v.direct_url)
+                        video_list.append(v)
+                        new_videos.append(v)
 
-                    # 单页结果不足时停止翻页
-                    if len(page_videos) < MAX_VIDEOS_PER_PAGE:
-                        break
-                    current_page += 1
+                if new_videos:
+                    cache_manager.set_cache(new_videos, auto_save=False)
 
-                except Exception as e:
-                    logger.error(f"处理第 {current_page} 页时出错: {e}")
+                if progress_callback:
+                    progress_callback(current_page, max_page, len(video_list))
+
+                raw_cards = soup.select("div.video-item-container")
+                if not raw_cards or len(raw_cards) < MAX_VIDEOS_PER_PAGE:
                     break
             else:
-                logger.info(f"搜索达到最大页数限制 ({MAX_PAGE}页)，停止搜索")
-
-            logger.info(f"共获取到 {len(video_list)} 个视频")
-            return video_list
+                logger.info(f"搜索达到最大页数限制 ({max_page} 页)")
 
         except Exception as e:
             logger.error(f"搜索视频时出错: {e}")
-            return []
+        finally:
+            cache_manager.flush()
+
+        logger.info(f"Hanime1 搜索完成，共获取到 {len(video_list)} 个视频")
+        return video_list
 
     @staticmethod
     def _parse_search_results(
-        soup: BeautifulSoup, request_url: str, params: Dict[str, str]
+        soup: BeautifulSoup, request_url: str
     ) -> List[VideoHanime1]:
-        """解析搜索结果页面
-        
-        :param soup: 搜索结果页面的BeautifulSoup对象
-        :param request_url: 请求URL
-        :param params: 搜索参数
-        :return: 解析出的视频对象列表
-        """
+        """解析搜索结果页面中所有视频卡片。"""
         video_list: List[VideoHanime1] = []
-
-        containers = soup.select("div.video-item-container")
-        for container in containers:
-            video = SearchEngine._parse_single_video(container, request_url, params)
+        for container in soup.select("div.video-item-container"):
+            video = SearchEngine._parse_single_video(container, request_url)
             if video:
                 video_list.append(video)
-
         return video_list
 
     @staticmethod
     def _parse_single_video(
-        container: BeautifulSoup, request_url: str, params: Dict[str, str]
-    ) -> VideoHanime1|None:
-        """解析单个视频容器
-        
-        :param container: 视频容器的BeautifulSoup元素
-        :param request_url: 请求URL
-        :param params: 搜索参数
-        :return: VideoHanime1对象，解析失败返回None
-        """
-        # 提取标题
-        title = str(container.get("title", ""))
-
-        # 提取作者（标题中 [作者名] 部分）
-        author_match = re.search(r"\[(.*?)\]", title)
-        if not author_match:
-            return None  # 广告或无作者信息的条目
-        author = author_match.group(1)
-
-        # 提取直链URL
+        container: BeautifulSoup, request_url: str
+    ) -> Optional[VideoHanime1]:
+        """解析单个视频容器节点，自动过滤赞助商/广告卡片。"""
         link_tag = container.select_one("a[href]")
         if not link_tag:
             return None
-        direct_url: str = str(link_tag["href"])
-        parent_url: str = f"{request_url}?{urlencode(params)}"
-
-        # 提取播放量
-        view_count: int = 0
-        stat_items = container.select("div.stat-item")
-        for stat_item in stat_items:
-            text = stat_item.get_text().strip()
-            if "次" in text:
-                match = re.search(r"\d+(\.\d+)?", text)
-                if match:
-                    num = float(match.group())
-                    if "万" in text:
-                        num *= 10000
-                    view_count = int(num)
-                break
-
-        # 提取时长
-        duration_elements = container.select("div.duration")
-        if not duration_elements:
+        direct_url = str(link_tag.get("href", "") or "").strip()
+        if not direct_url or "/watch" not in direct_url:
             return None
-        duration_text: str = duration_elements[0].get_text().strip()
+
+        # 过滤赞助商广告
+        stat_items = container.select("div.stat-item")
+        for stat in stat_items:
+            txt = stat.get_text(strip=True)
+            if "贊助商" in txt or "赞助商" in txt:
+                return None
+
+        title = str(container.get("title", "") or "").strip()
+        if not title:
+            title_el = container.select_one("div.title")
+            title = title_el.get_text(strip=True) if title_el else ""
+        if not title:
+            return None
+
+        # 提取作者：优先匹配标题前缀 [Author]，其次读取副标题作者链接
+        author = ""
+        author_match = re.search(r"\[(.*?)\]", title)
+        if author_match:
+            author = author_match.group(1).strip()
+        else:
+            subtitle_link = container.select_one("div.subtitle a")
+            if subtitle_link:
+                author = subtitle_link.get_text(strip=True)
+        if not author:
+            return None
+
+        # 播放量与好评率
+        view_count = 0
+        like_rate = ""
+        for stat_item in stat_items:
+            text = stat_item.get_text(" ", strip=True)
+            if "%" in text and not like_rate:
+                pct_match = re.search(r"\d+%", text)
+                if pct_match:
+                    like_rate = pct_match.group()
+            if "次" in text:
+                num_match = re.search(r"\d+(?:\.\d+)?", text)
+                if num_match:
+                    num = float(num_match.group())
+                    if "万" in text or "萬" in text:
+                        num *= 10000
+                    elif "亿" in text or "億" in text:
+                        num *= 100000000
+                    view_count = int(num)
+
+        # 时长
+        duration_el = container.select_one("div.duration")
+        if not duration_el:
+            return None
+        duration_text = duration_el.get_text(strip=True)
+
+        # 缩略图与相对时间
+        thumb_el = container.select_one("img.main-thumb")
+        thumbnail_url = str(thumb_el.get("src", "") or "") if thumb_el else ""
+        rel_el = container.select_one("span.subtitle-time")
+        relative_time = (
+            rel_el.get_text(strip=True).lstrip("•· ").strip() if rel_el else ""
+        )
 
         return VideoHanime1(
             {
                 "title": title,
                 "author": author,
                 "direct_url": direct_url,
-                "parent_url": parent_url,
+                "parent_url": request_url,
                 "view": view_count,
                 "duration": duration_text,
+                "thumbnail_url": thumbnail_url,
+                "relative_time": relative_time,
+                "like_rate": like_rate,
             }
         )
 
 
-def get_search_engine():
-    """获取搜索引擎单例实例
-    
-    :return: SearchEngine实例
-    """
+def get_search_engine() -> SearchEngine:
+    """获取 Hanime1 搜索引擎单例实例。"""
     return SearchEngine()

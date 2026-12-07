@@ -1,103 +1,146 @@
-"""下载引擎模块
-负责Hanime1视频的下载功能，使用yt-dlp作为下载后端。
+"""Hanime1 下载引擎模块
+负责 Hanime1 视频下载，支持实时进度回调、取消控制和正确的日期校验。
 """
 
+from __future__ import annotations
+
 import os
-from typing import List
+import threading
+from typing import Callable, Optional
 
 import yt_dlp
 
-from iwaratownx.models.video import VideoHanime1
+from iwaratownx.models.video import VideoHanime1, is_valid_date
 from iwaratownx.utils import get_logger, singleton
 
 logger = get_logger("DownloadEngine")
 
 
+class _DownloadCancelled(Exception):
+    """内部异常：用于从 yt-dlp 钩子安全中断下载。"""
+
+
+def _format_speed(speed_bps: Optional[float]) -> str:
+    if not speed_bps or speed_bps <= 0:
+        return ""
+    if speed_bps >= 1024 * 1024:
+        return f"{speed_bps / (1024 * 1024):.1f} MB/s"
+    if speed_bps >= 1024:
+        return f"{speed_bps / 1024:.0f} KB/s"
+    return f"{speed_bps:.0f} B/s"
+
+
 @singleton
 class DownloadEngine:
-    """下载引擎（单例模式）
-    
-    使用yt-dlp下载视频，支持：
-    - 自动跳过已存在的文件
-    - CloudScraper直链和浏览器引擎备用下载
-    """
+    """Hanime1 下载引擎（单例模式）。"""
 
     @staticmethod
-    def download(video: VideoHanime1) -> bool:
-        """下载单个视频
-        
-        自动处理日期信息、创建目录、检测已存在文件。
-        
-        :param video: VideoHanime1视频对象
-        :return: 是否下载成功
+    def download(
+        video: VideoHanime1,
+        progress_callback: Optional[Callable[[float, str, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """下载单个 Hanime1 视频。
+
+        :param video: VideoHanime1 对象
+        :param progress_callback: 进度回调 ``(percent, speed_str, status_text)``
+        :param cancel_event: 可选取消事件
         """
-        # 尝试获取/更新日期信息
-        if video.date:
-            video.update_date_from_title()
-        elif not video.update_date_from_url():
-            logger.error(f"[{video.title}] 无法获取上传日期")
+        if cancel_event and cancel_event.is_set():
             return False
 
-        # 确保下载目录存在
+        # 修复核心 Bug：仅当缺少有效 YYYY-MM-DD 日期时才联网抓取详情页，绝不用 [Author] 覆盖日期
+        if not is_valid_date(video.date):
+            if progress_callback:
+                progress_callback(0.0, "", "获取发布日期...")
+            if not video.update_date_from_url():
+                logger.error(f"[{video.title}] 无法获取上传日期")
+                return False
+        else:
+            video.stitle = f"[{video.date}]{video.title}.mp4"
+
         os.makedirs(video.download_path, exist_ok=True)
         save_path = os.path.join(video.download_path, video.stitle)
 
-        # 跳过已下载的文件
         if os.path.exists(save_path):
             logger.info(f"[{video.title}] 文件已存在，跳过下载")
+            if progress_callback:
+                progress_callback(100.0, "", "已存在")
             return True
 
-        # 获取下载链接
+        if progress_callback:
+            progress_callback(0.0, "", "解析直链...")
+
         download_url = DownloadEngine._resolve_download_url(video)
         if not download_url:
             return False
 
-        # 配置yt-dlp并执行下载
+        if cancel_event and cancel_event.is_set():
+            return False
+
+        def _progress_hook(d: dict) -> None:
+            if cancel_event and cancel_event.is_set():
+                raise _DownloadCancelled()
+
+            status = d.get("status")
+            if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                downloaded = d.get("downloaded_bytes") or 0
+                pct = (downloaded * 100.0 / total) if total > 0 else 0.0
+                speed_str = _format_speed(d.get("speed"))
+                if progress_callback:
+                    progress_callback(min(99.9, pct), speed_str, "下载中")
+            elif status == "finished":
+                if progress_callback:
+                    progress_callback(100.0, "", "完成处理")
+
         ydl_options = {
             "outtmpl": save_path,
             "quiet": True,
             "no_warnings": True,
-            "logtostderr": True,
+            "noprogress": True,
+            "concurrent_fragment_downloads": 4,
+            "retries": 5,
+            "fragment_retries": 5,
+            "progress_hooks": [_progress_hook],
         }
 
         try:
-            with yt_dlp.YoutubeDL(ydl_options) as ydl:  # pyright: ignore[reportArgumentType]
+            with yt_dlp.YoutubeDL(ydl_options) as ydl:  # type: ignore[arg-type]
                 ydl.download([download_url])
             logger.info(f"[{video.title}] 下载完成")
             return True
+        except _DownloadCancelled:
+            logger.info(f"[{video.title}] 下载已取消")
+            for suffix in (".part", ".ytdl"):
+                part = save_path + suffix
+                if os.path.exists(part):
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+            return False
         except Exception as e:
             logger.error(f"[{video.title}] 下载失败: {e}")
             return False
 
     @staticmethod
     def _resolve_download_url(video: VideoHanime1) -> str:
-        """解析视频的实际下载链接
-        
-        根据CloudScraper是否可用，选择不同的下载链接获取方式。
-        
-        :param video: 视频对象
-        :return: 下载URL，获取失败返回空字符串
-        """
-        from iwaratownx.core.data_manager import get_data_manager
         from iwaratownx.core.browser_engine import get_browser_engine
+        from iwaratownx.core.data_manager import get_data_manager
 
         if get_data_manager().is_using_cloudscraper:
             return video.direct_url
 
-        # CloudScraper不可用时，通过浏览器引擎获取直链
         download_link = get_browser_engine().get_download_link(
             video.direct_url, video.stitle
         )
         if not download_link:
             logger.error(f"[{video.title}] 无法获取下载链接")
             return ""
-
         return download_link
 
 
 def get_download_engine() -> DownloadEngine:
-    """获取下载引擎单例实例
-    
-    :return: DownloadEngine实例
-    """
+    """获取 Hanime1 下载引擎单例实例。"""
     return DownloadEngine()

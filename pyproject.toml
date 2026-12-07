@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iwaratownx"
+version = "3.0.0"
+description = "Modern Hanime1 & Iwara video search and multi-threaded downloader with Antigravity UI"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+authors = [
+    { name = "Leaked翼龙" },
+]
+dependencies = [
+    "PySide6>=6.6.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.0.0",
+    "cloudscraper>=1.2.71",
+    "DrissionPage>=4.0.0",
+    "yt-dlp>=2024.1.0",
+    "requests>=2.31.0",
+    "urllib3>=2.0.0",
+    "colorama>=0.4.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-q"

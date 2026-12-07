@@ -1,617 +1,504 @@
-"""主窗口模块
-应用的核心界面，包含搜索、下载、收藏夹等功能。
-"""
+"""Antigravity 主窗口外壳（左侧导航栏 + 动画多页工作区 + 底部状态栏）"""
 
-import os
-import sys
-import queue
-import threading
-import subprocess
-import webbrowser
-from typing import List, Optional, Union
+from __future__ import annotations
 
-from PyQt5.QtWidgets import (
-    QApplication,
-    QMainWindow,
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QPushButton,
-    QLineEdit,
-    QTreeWidget,
-    QTreeWidgetItem,
-    QCheckBox,
-    QComboBox,
-    QProgressBar,
-    QMessageBox,
+import math
+from typing import List, Optional
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QShortcut,
 )
-from PyQt5.QtCore import Qt, pyqtSignal
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from iwaratownx.config.settings import BILI_URL, EDGE_FILE, MAX_THREAD
+from iwaratownx.config.settings import APP_NAME, APP_VERSION, BILI_URL
 from iwaratownx.core import (
-    get_search_engine,
-    get_download_engine,
+    get_browser_engine,
+    get_cache_manager,
     get_settings_manager,
 )
-from iwaratownx.models.video import VideoHanime1, VideoIwara
+from iwaratownx.core.download_manager import DownloadManager
+from iwaratownx.ui.animations import (
+    AnimatedStackedWidget,
+    SegmentedSwitch,
+    SmoothProgressBar,
+    ToastManager,
+)
+from iwaratownx.ui.helpers import open_url_in_browser
+from iwaratownx.ui.pages import (
+    DownloadsPage,
+    ExplorePage,
+    FavoritesPage,
+    SettingsPage,
+)
+from iwaratownx.ui.theme import (
+    DARK_PALETTE,
+    ThemeManager,
+    ThemePalette,
+    apply_win11_titlebar_theme,
+    build_stylesheet,
+)
 from iwaratownx.utils import get_logger
 
 logger = get_logger("MainWindow")
 
-# 视频类型别名
-AnyVideo = Union[VideoHanime1, VideoIwara]
+
+class _AntigravityEmblem(QWidget):
+    """自定义绘制的 Antigravity 轨道棱镜图标。"""
+
+    _sig_iwara_autologin_done = Signal()
+
+    def __init__(self, palette: ThemePalette = DARK_PALETTE, parent=None) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self.setFixedSize(34, 34)
+
+    def set_palette(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        grad = QLinearGradient(0, 0, self.width(), self.height())
+        grad.setColorAt(0.0, QColor(self._palette.accent))
+        grad.setColorAt(0.55, QColor(self._palette.accent_secondary))
+        grad.setColorAt(1.0, QColor(self._palette.accent_cyan))
+
+        # 倾斜轨道环
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(-24.0)
+        pen = QPen(grad, 2.0)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(-13.5, -6.5, 27.0, 13.0))
+        p.restore()
+
+        # 中心悬浮棱镜
+        diamond = QPolygonF(
+            [
+                QPointF(cx, cy - 9.0),
+                QPointF(cx + 7.5, cy),
+                QPointF(cx, cy + 9.0),
+                QPointF(cx - 7.5, cy),
+            ]
+        )
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(grad)
+        p.drawPolygon(diamond)
+
+        # 轨道卫星光点
+        rad = math.radians(-24.0)
+        sx = cx + 11.5 * math.cos(rad) - (-4.5) * math.sin(rad)
+        sy = cy + 11.5 * math.sin(rad) + (-4.5) * math.cos(rad)
+        p.setBrush(QColor(self._palette.accent_cyan))
+        p.drawEllipse(QRectF(sx - 2.2, sy - 2.2, 4.4, 4.4))
 
 
 class MainWindow(QMainWindow):
-    """主窗口
-    
-    提供完整的视频搜索和下载管理界面：
-    - 工具栏：平台切换、设置、收藏夹、登录
-    - 搜索区域：关键词输入、严格搜索选项
-    - 视频列表：展示搜索结果，支持多选下载
-    - 进度条：显示下载进度
-    """
+    """IwaratownX v3.0.0 主窗口。"""
 
-    # 跨线程信号（用于安全地更新GUI）
-    _sig_update_tree = pyqtSignal()
-    _sig_download_finished = pyqtSignal(bool, str)
-    _sig_author_counts = pyqtSignal(dict)
-    _sig_fix_cache_progress = pyqtSignal(int, int, str, bool)  # current, total, url, success
-    _sig_fix_cache_done = pyqtSignal(int, int)  # success_count, fail_count
+    _sig_iwara_autologin_done = Signal()
 
-    def __init__(self):
+    def __init__(
+        self,
+        theme_manager: Optional[ThemeManager] = None,
+        download_manager: Optional[DownloadManager] = None,
+    ) -> None:
         super().__init__()
-        self.setWindowTitle("IwaratownX")
-        self.setGeometry(100, 100, 1200, 600)
+        self._settings_mgr = get_settings_manager()
+        saved_theme = str(self._settings_mgr.settings.get("theme", "dark"))
 
-        # 加载QSS样式表
-        self._load_stylesheet()
+        self.theme_manager = theme_manager or ThemeManager(saved_theme, parent=self)
+        self.download_manager = download_manager or DownloadManager(parent=self)
 
-        # 初始化数据
-        self.video_list: List[AnyVideo] = []
-        self.download_queue: queue.Queue = queue.Queue()
-        self.max_threads: int = get_settings_manager().settings.get(
-            "max_threads", MAX_THREAD
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.setMinimumSize(1080, 680)
+        self.resize(1280, 780)
+
+        self._nav_buttons: List[QPushButton] = []
+        self._build_ui()
+        self._connect_signals()
+        self._setup_shortcuts()
+        self._apply_theme(self.theme_manager.palette)
+
+        saved_source = str(self._settings_mgr.settings.get("source", "hanime1"))
+        self.platform_switch.set_current_key(saved_source)
+        self._sync_source(saved_source)
+        self._update_nav_active(0)
+        self._kickoff_iwara_autologin()
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        root_layout = QHBoxLayout(central)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        # ------------------------------------------------------------
+        # 左侧导航栏
+        # ------------------------------------------------------------
+        self.nav_rail = QWidget()
+        self.nav_rail.setObjectName("NavRail")
+        self.nav_rail.setFixedWidth(226)
+        rail_layout = QVBoxLayout(self.nav_rail)
+        rail_layout.setContentsMargins(14, 18, 14, 14)
+        rail_layout.setSpacing(12)
+
+        # 品牌标识区
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        self.emblem = _AntigravityEmblem(self.theme_manager.palette)
+        brand_row.addWidget(self.emblem)
+
+        brand_text_col = QVBoxLayout()
+        brand_text_col.setSpacing(0)
+        lbl_brand = QLabel(APP_NAME)
+        lbl_brand.setStyleSheet("font-size: 16px; font-weight: 700; letter-spacing: 0.4px;")
+        lbl_ver = QLabel(f"v{APP_VERSION} · Antigravity")
+        lbl_ver.setProperty("role", "muted")
+        brand_text_col.addWidget(lbl_brand)
+        brand_text_col.addWidget(lbl_ver)
+        brand_row.addLayout(brand_text_col, 1)
+        rail_layout.addLayout(brand_row)
+
+        # 平台切换 SegmentedSwitch
+        self.platform_switch = SegmentedSwitch(
+            [("hanime1", "Hanime1"), ("iwara", "Iwara")],
+            palette=self.theme_manager.palette,
         )
-        self.active_workers: int = 0
+        rail_layout.addWidget(self.platform_switch)
 
-        # 创建UI组件
-        self._create_toolbar()
-        self._create_search_area()
-        self._create_video_list()
-        self._create_progress_bar()
-        self._setup_layout()
+        rail_layout.addSpacing(4)
 
-        # 连接跨线程信号 → 主线程GUI更新
-        self._sig_update_tree.connect(self._on_update_tree)
-        self._sig_download_finished.connect(self._on_download_finished)
-        self._sig_author_counts.connect(self._on_author_counts_updated)
-        self._sig_fix_cache_progress.connect(self._on_fix_cache_progress)
-        self._sig_fix_cache_done.connect(self._on_fix_cache_done)
+        # 4 个主导航项
+        self.btn_nav_explore = self._make_nav_button("✦  探索视频", 0)
+        self.btn_nav_downloads = self._make_nav_button("↓  下载队列", 1)
+        self.btn_nav_favorites = self._make_nav_button("★  作者收藏", 2)
+        self.btn_nav_settings = self._make_nav_button("⚙  设置维护", 3)
 
-        # 初始化下载工作线程池
-        self._init_download_workers()
+        for btn in self._nav_buttons:
+            rail_layout.addWidget(btn)
 
-        # 更新窗口标题显示当前平台
-        self._update_title()
+        rail_layout.addStretch()
 
-    # ================================================================
-    # 样式加载
-    # ================================================================
-    def _load_stylesheet(self):
-        """加载QSS样式表"""
-        style_file = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "resources",
-            "styles",
-            "light.qss",
+        # 底部快捷状态区
+        self.btn_iwara_pill = QPushButton("Iwara 账号状态")
+        self.btn_iwara_pill.setProperty("variant", "ghost")
+        self.btn_iwara_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_iwara_pill.clicked.connect(lambda: self.switch_page(3))
+        rail_layout.addWidget(self.btn_iwara_pill)
+
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(6)
+        self.btn_theme_toggle = QPushButton("☾ 深色")
+        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        bottom_row.addWidget(self.btn_theme_toggle, 1)
+
+        self.btn_bili = QPushButton("B站")
+        self.btn_bili.setToolTip("打开作者 Bilibili 主页")
+        self.btn_bili.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_bili.clicked.connect(lambda: open_url_in_browser(BILI_URL))
+        bottom_row.addWidget(self.btn_bili)
+        rail_layout.addLayout(bottom_row)
+
+        root_layout.addWidget(self.nav_rail)
+
+        # ------------------------------------------------------------
+        # 右侧主工作区 + 底部状态栏
+        # ------------------------------------------------------------
+        right_container = QWidget()
+        right_container.setObjectName("MainContentArea")
+        right_layout = QVBoxLayout(right_container)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        self.pages_stack = AnimatedStackedWidget()
+        self.explore_page = ExplorePage(
+            self.download_manager, palette=self.theme_manager.palette
         )
-        if os.path.exists(style_file):
-            with open(style_file, "r", encoding="utf-8") as f:
-                self.setStyleSheet(f.read())
-
-    # ================================================================
-    # UI创建
-    # ================================================================
-    def _create_toolbar(self):
-        """创建工具栏"""
-        self.toolbar = QWidget()
-        toolbar_layout = QHBoxLayout(self.toolbar)
-
-        # 平台切换
-        self.source_combo = QComboBox()
-        self.source_combo.addItem("Hanime1.me")
-        self.source_combo.addItem("Iwara.tv")
-        # 从配置读取上次选择的平台
-        saved_source = get_settings_manager().settings.get("source", "hanime1")
-        self.source_combo.setCurrentIndex(0 if saved_source == "hanime1" else 1)
-        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
-        toolbar_layout.addWidget(self.source_combo)
-
-        # 设置按钮
-        self._button_settings = QPushButton("设置")
-        self._button_settings.clicked.connect(self._on_open_settings)
-        toolbar_layout.addWidget(self._button_settings)
-
-        # 收藏夹按钮
-        self._button_favor = QPushButton("收藏夹")
-        self._button_favor.clicked.connect(self._on_open_favor)
-        toolbar_layout.addWidget(self._button_favor)
-
-        # Iwara登录按钮（仅Iwara模式可见）
-        self._button_iwara_login = QPushButton("Iwara登录")
-        self._button_iwara_login.clicked.connect(self._on_open_iwara_login)
-        toolbar_layout.addWidget(self._button_iwara_login)
-
-        # 作者Bilibili按钮
-        self._button_bilibili = QPushButton("打开作者Bilibili")
-        self._button_bilibili.clicked.connect(self._on_open_bilibili)
-        toolbar_layout.addWidget(self._button_bilibili)
-
-        # 作者页面按钮
-        self._button_author_page = QPushButton("打开作者页面")
-        self._button_author_page.clicked.connect(self._on_open_author_page)
-        toolbar_layout.addWidget(self._button_author_page)
-
-        # 本地文件夹按钮
-        self._button_local_folder = QPushButton("打开本地文件夹")
-        self._button_local_folder.clicked.connect(
-            self._on_open_local_folder
+        self.downloads_page = DownloadsPage(
+            self.download_manager, palette=self.theme_manager.palette
         )
-        toolbar_layout.addWidget(self._button_local_folder)
-
-        # 修复缓存日期按钮
-        self._button_fix_cache = QPushButton("修复缓存")
-        self._button_fix_cache.clicked.connect(self._on_fix_cache)
-        toolbar_layout.addWidget(self._button_fix_cache)
-
-        # 初始更新按钮可见性
-        self._update_toolbar_visibility()
-
-    def _update_toolbar_visibility(self):
-        """根据当前平台更新工具栏按钮可见性"""
-        is_iwara = self.source_combo.currentIndex() == 1
-        self._button_iwara_login.setVisible(is_iwara)
-        # Iwara模式下隐藏Hanime1相关按钮
-        self._button_bilibili.setVisible(not is_iwara)
-
-    def _create_search_area(self):
-        """创建搜索区域"""
-        self.search_widget = QWidget()
-        search_layout = QHBoxLayout(self.search_widget)
-
-        self.entry_search = QLineEdit()
-        self.entry_search.setFixedWidth(300)
-        search_layout.addWidget(self.entry_search)
-
-        self._button_search = QPushButton("搜索")
-        self._button_search.clicked.connect(self._on_start_search)
-        search_layout.addWidget(self._button_search)
-
-        self.checkbox_strict = QCheckBox("严格搜索")
-        self.checkbox_strict.setChecked(True)
-        search_layout.addWidget(self.checkbox_strict)
-
-        self._button_download = QPushButton("下载")
-        self._button_download.clicked.connect(self._on_start_download)
-        search_layout.addWidget(self._button_download)
-
-    def _create_video_list(self):
-        """创建视频列表控件"""
-        self.tree_widget = QTreeWidget()
-        self.tree_widget.setColumnCount(6)
-        self.tree_widget.setHeaderLabels(
-            ["日期", "标题", "作者", "状态", "时长", "操作"]
+        self.favorites_page = FavoritesPage(palette=self.theme_manager.palette)
+        self.settings_page = SettingsPage(
+            self.download_manager, palette=self.theme_manager.palette
         )
-        self.tree_widget.setColumnWidth(0, 120)
-        self.tree_widget.setColumnWidth(1, 400)
-        self.tree_widget.setColumnWidth(2, 120)
-        self.tree_widget.setColumnWidth(3, 80)
-        self.tree_widget.setColumnWidth(4, 80)
-        self.tree_widget.setColumnWidth(5, 100)
 
-        # 双击事件：打开视频页面
-        self.tree_widget.itemDoubleClicked.connect(
-            self._on_item_double_clicked
+        self.pages_stack.addWidget(self.explore_page)
+        self.pages_stack.addWidget(self.downloads_page)
+        self.pages_stack.addWidget(self.favorites_page)
+        self.pages_stack.addWidget(self.settings_page)
+        right_layout.addWidget(self.pages_stack, 1)
+
+        # 底部状态栏
+        self.status_footer = QWidget()
+        self.status_footer.setObjectName("StatusFooter")
+        self.status_footer.setFixedHeight(34)
+        footer_lay = QHBoxLayout(self.status_footer)
+        footer_lay.setContentsMargins(20, 0, 20, 0)
+        footer_lay.setSpacing(14)
+
+        self.lbl_footer_status = QLabel("就绪 · 按 Ctrl+F 快速搜索")
+        self.lbl_footer_status.setProperty("role", "muted")
+        footer_lay.addWidget(self.lbl_footer_status)
+
+        footer_lay.addStretch()
+
+        self.footer_progress = SmoothProgressBar(
+            palette=self.theme_manager.palette, height=5
         )
-        # 多选模式
-        self.tree_widget.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.footer_progress.setFixedWidth(180)
+        self.footer_progress.hide()
+        footer_lay.addWidget(self.footer_progress)
 
-    def _create_progress_bar(self):
-        """创建进度条"""
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
+        self.btn_footer_queue = QPushButton("队列空闲")
+        self.btn_footer_queue.setProperty("variant", "ghost")
+        self.btn_footer_queue.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_footer_queue.clicked.connect(lambda: self.switch_page(1))
+        footer_lay.addWidget(self.btn_footer_queue)
 
-    def _setup_layout(self):
-        """设置主布局"""
-        central_widget = QWidget()
-        main_layout = QVBoxLayout(central_widget)
+        right_layout.addWidget(self.status_footer)
+        root_layout.addWidget(right_container, 1)
 
-        main_layout.addWidget(self.toolbar)
-        main_layout.addWidget(self.search_widget)
-        main_layout.addWidget(self.tree_widget)
-        main_layout.addWidget(self.progress_bar)
+        self.setCentralWidget(central)
+        self.toast_manager = ToastManager(self, palette=self.theme_manager.palette)
+        self._refresh_iwara_pill()
 
-        self.setCentralWidget(central_widget)
+    def _make_nav_button(self, text: str, page_index: int) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setProperty("nav", "true")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(lambda: self.switch_page(page_index))
+        self._nav_buttons.append(btn)
+        return btn
 
-    def _update_title(self):
-        """更新窗口标题显示当前平台"""
-        source_label = self.source_combo.currentText()
-        self.setWindowTitle(f"IwaratownX - {source_label}")
-
-    # ================================================================
-    # 下载工作线程
-    # ================================================================
-    def _init_download_workers(self):
-        """初始化下载工作线程池"""
-        for _ in range(self.max_threads):
-            worker = threading.Thread(
-                target=self._download_worker, daemon=True
-            )
-            worker.start()
-
-    def _download_worker(self):
-        """下载工作线程的主循环
-        
-        从下载队列中取出任务并执行下载，完成后通知主线程更新UI。
-        """
-        while True:
-            video: AnyVideo = self.download_queue.get()
-            if video is None:
-                break
-
-            self.active_workers += 1
-            logger.info(
-                f"开始下载: {video.title} (活跃线程: {self.active_workers})"
-            )
-
-            success: bool = get_download_engine().download(video)
-
-            self.active_workers -= 1
-            logger.info(
-                f"下载完成: {video.title} (活跃线程: {self.active_workers})"
-            )
-
-            # 通知主线程更新GUI
-            self._sig_download_finished.emit(success, video.title)
-            self.download_queue.task_done()
-
-    # ================================================================
-    # 事件处理 - 平台切换
-    # ================================================================
-    def _on_source_changed(self, index: int):
-        """平台切换处理"""
-        source = "hanime1" if index == 0 else "iwara"
-        settings = get_settings_manager().settings
-        settings["source"] = source
-        get_settings_manager().save()
-
-        self._update_title()
-        self._update_toolbar_visibility()
-        self.tree_widget.clear()
-        self.video_list = []
-        self.progress_bar.setValue(0)
-
-        logger.info(f"切换到 {self.source_combo.currentText()}")
-
-        # 更新严格搜索标签提示
-        if index == 1:  # Iwara
-            self.checkbox_strict.setText("作者搜索")
-        else:
-            self.checkbox_strict.setText("严格搜索")
-
-    # ================================================================
-    # 事件处理 - 搜索
-    # ================================================================
-    def _on_start_search(self):
-        """开始搜索"""
-        keyword = self.entry_search.text().strip()
-        if not keyword:
-            QMessageBox.warning(self, "提示", "请输入搜索关键词")
-            return
-
-        strict = self.checkbox_strict.isChecked()
-
-        logger.info(f"开始搜索: {keyword} (strict={strict})")
-        self.tree_widget.clear()
-
-        def _search_thread():
-            try:
-                self.video_list = get_search_engine().search_video(
-                    keyword, strict=strict
-                )
-            except Exception as e:
-                logger.error(f"搜索时发生错误: {e}")
-            finally:
-                self._sig_update_tree.emit()
-
-        threading.Thread(target=_search_thread, daemon=True).start()
-
-    def _on_update_tree(self):
-        """更新视频列表显示（主线程安全）"""
-        self.tree_widget.clear()
-
-        for video in self.video_list:
-            # 检测下载状态
-            video_path = os.path.join(video.download_path, video.stitle)
-            status = "已下载" if os.path.exists(video_path) else "未下载"
-
-            # 格式化时长（VideoIwara的duration是秒数）
-            duration_str = "未知"
-            if video.duration:
-                if isinstance(video.duration, int):
-                    minutes = video.duration // 60
-                    seconds = video.duration % 60
-                    duration_str = f"{minutes}:{seconds:02d}"
-                else:
-                    duration_str = str(video.duration)
-
-            # Iwara视频额外显示点赞数
-            display_title = video.title
-            if hasattr(video, 'likes') and video.likes:
-                display_title = f"{video.title}  ({video.likes}👍)"
-
-            item = QTreeWidgetItem(
-                [
-                    video.date or "未知",
-                    display_title,
-                    video.author,
-                    status,
-                    duration_str,
-                    "打开页面",
-                ]
-            )
-            # 存储视频对象到UserRole，供双击事件使用
-            item.setData(0, Qt.ItemDataRole.UserRole, video)
-            self.tree_widget.addTopLevelItem(item)
-
-        logger.info(f"共找到 {len(self.video_list)} 个视频")
-
-        # 统计收藏作者的未下载数量
-        self._update_favor_counts()
-
-    def _update_favor_counts(self):
-        """更新收藏作者在当前搜索结果中的未下载数量"""
-        source = get_settings_manager().settings.get("source", "hanime1")
-        favor_data = get_settings_manager().settings.get("favor", {})
-        # 仅Hanime1模式下有收藏功能
-        if source != "hanime1":
-            return
-        favor_authors = set(favor_data.get("hanime1", []))
-        if not favor_authors:
-            return
-
-        counts: dict[str, int] = {}
-        for video in self.video_list:
-            if not isinstance(video, VideoHanime1):
-                continue
-            if video.author not in favor_authors:
-                continue
-            video_path = os.path.join(video.download_path, video.stitle)
-            if not os.path.exists(video_path):
-                counts[video.author] = counts.get(video.author, 0) + 1
-
-        if counts:
-            self._sig_author_counts.emit(counts)
-
-    # ================================================================
-    # 事件处理 - 下载
-    # ================================================================
-    def _on_start_download(self):
-        """开始下载选中的视频"""
-        selected_items = self.tree_widget.selectedItems()
-        if not selected_items:
-            QMessageBox.warning(self, "提示", "请选择要下载的视频")
-            return
-
-        selected_indices = [
-            self.tree_widget.indexOfTopLevelItem(item)
-            for item in selected_items
-        ]
-        selected_videos = [self.video_list[i] for i in selected_indices]
-
-        self.progress_bar.setRange(0, len(selected_videos))
-        self.progress_bar.setValue(0)
-
-        for video in selected_videos:
-            self.download_queue.put(video)
-
-        logger.info(f"已将 {len(selected_videos)} 个视频加入下载队列")
-
-    def _on_download_finished(self, success: bool, title: str):
-        """下载完成回调（主线程安全）"""
-        if success:
-            logger.info(f"下载成功: {title}")
-        else:
-            logger.error(f"下载失败: {title}")
-
-        # 更新进度条
-        current_value = self.progress_bar.value()
-        self.progress_bar.setValue(current_value + 1)
-
-        # 刷新视频列表
-        self._on_update_tree()
-
-    # ================================================================
-    # 事件处理 - 工具栏按钮
-    # ================================================================
-    def _on_open_settings(self):
-        """打开设置窗口"""
-        from iwaratownx.ui.settings_window import SettingsWindow
-
-        settings_window = SettingsWindow(self)
-        settings_window.show()
-
-    def _on_open_favor(self):
-        """打开收藏夹窗口"""
-        from iwaratownx.ui.favor_window import FavorWindow
-
-        favor_window = FavorWindow(self)
-        # 连接主窗口的搜索计数信号
-        self._sig_author_counts.connect(
-            favor_window.on_author_counts_from_main
+    def _connect_signals(self) -> None:
+        self.theme_manager.theme_changed.connect(self._apply_theme)
+        self.btn_theme_toggle.clicked.connect(self._on_toggle_theme)
+        self.platform_switch.current_changed.connect(
+            lambda _idx, key: self._on_platform_changed(key)
         )
-        favor_window.show()
 
-    def _on_open_iwara_login(self):
-        """打开Iwara登录窗口"""
-        from iwaratownx.ui.login_window import LoginWindow
-
-        login_window = LoginWindow(self)
-        login_window.show()
-
-    def _on_open_bilibili(self):
-        """在默认浏览器中打开作者Bilibili主页"""
-        logger.info(f"打开作者Bilibili页面: {BILI_URL}")
-        webbrowser.open(BILI_URL)
-
-    def _on_open_author_page(self):
-        """在Edge隐私模式中打开第一个视频的作者页面"""
-        if not self.video_list:
-            QMessageBox.warning(self, "提示", "请先搜索视频")
-            return
-
-        first_video = self.video_list[0]
-        if first_video.parent_url:
-            logger.info(f"使用Edge InPrivate模式打开作者页面: {first_video.parent_url}")
-            try:
-                subprocess.Popen([EDGE_FILE, "--inprivate", first_video.parent_url])
-            except Exception as e:
-                logger.error(f"打开Edge失败: {e}")
-                QMessageBox.warning(self, "错误", f"打开Edge失败: {e}")
-        else:
-            QMessageBox.warning(self, "提示", "无法获取作者页面链接")
-
-    def _on_open_local_folder(self):
-        """在文件管理器中打开下载文件夹"""
-        if not self.video_list:
-            QMessageBox.warning(self, "提示", "请先搜索视频")
-            return
-
-        first_video = self.video_list[0]
-        if first_video.download_path and os.path.exists(
-            first_video.download_path
+        # Toast 通知汇聚
+        for page in (
+            self.explore_page,
+            self.downloads_page,
+            self.favorites_page,
+            self.settings_page,
         ):
-            logger.info(f"打开本地文件夹: {first_video.download_path}")
-            os.startfile(first_video.download_path)
-        else:
-            QMessageBox.warning(self, "提示", "本地文件夹不存在")
+            page.toast_requested.connect(self.toast_manager.show)
 
-    # ================================================================
-    # 事件处理 - 修复缓存
-    # ================================================================
-    def _on_fix_cache(self):
-        """修复缓存中错误的日期值"""
-        from iwaratownx.core import get_cache_manager
-
-        cache_manager = get_cache_manager()
-        invalid = cache_manager.find_invalid_dates()
-
-        if not invalid:
-            QMessageBox.information(self, "修复缓存", "缓存中未发现错误的日期值")
-            return
-
-        ret = QMessageBox.question(
-            self,
-            "修复缓存",
-            f"发现 {len(invalid)} 条日期错误的缓存记录，\n"
-            f"将逐一访问视频页面获取正确日期。\n\n"
-            f"是否开始修复？",
-            QMessageBox.Yes | QMessageBox.No,
+        # 跨页面联动
+        self.explore_page.author_counts_discovered.connect(
+            self.favorites_page.on_author_counts_from_explore
         )
-        if ret != QMessageBox.Yes:
+        self.explore_page.favorites_changed.connect(
+            lambda _src: self.favorites_page.refresh_list()
+        )
+        self.favorites_page.search_author_requested.connect(
+            self._on_search_author_from_favorites
+        )
+        self.settings_page.theme_change_requested.connect(self._on_theme_requested)
+        self.settings_page.iwara_login_changed.connect(
+            lambda _ok: self._refresh_iwara_pill()
+        )
+        self.settings_page.cache_fixed.connect(
+            self.explore_page.refresh_local_status
+        )
+
+        # 下载队列状态同步到导航徽标与底部栏
+        self.download_manager.queue_stats_changed.connect(self._on_queue_stats)
+        self.download_manager.task_updated.connect(self._on_task_updated_footer)
+        self._sig_iwara_autologin_done.connect(self._on_iwara_autologin_done)
+
+    def _kickoff_iwara_autologin(self) -> None:
+        s = self._settings_mgr.settings
+        if not (s.get("iwara_email") and s.get("iwara_password")):
             return
+        import threading
+        from iwaratownx.core.iwara_search_engine import get_iwara_client
 
-        self._button_fix_cache.setEnabled(False)
-        self.progress_bar.setRange(0, len(invalid))
-        self.progress_bar.setValue(0)
-
-        def _fix_thread():
+        def _bg_login() -> None:
             try:
-                success, fail = cache_manager.fix_invalid_dates(
-                    progress_callback=lambda cur, total, url, ok: (
-                        self._sig_fix_cache_progress.emit(cur, total, url, ok)
-                    )
-                )
-                self._sig_fix_cache_done.emit(success, fail)
-            except Exception as e:
-                logger.error(f"修复缓存时出错: {e}")
-                self._sig_fix_cache_done.emit(0, len(invalid))
+                get_iwara_client()
+            except Exception:
+                pass
+            self._sig_iwara_autologin_done.emit()
 
-        threading.Thread(target=_fix_thread, daemon=True).start()
+        threading.Thread(target=_bg_login, daemon=True, name="iwara-autologin").start()
 
-    def _on_fix_cache_progress(self, current: int, total: int, url: str, success: bool):
-        """修复缓存进度回调（主线程安全）"""
-        from iwaratownx.core import get_cache_manager
+    def _on_iwara_autologin_done(self) -> None:
+        self._refresh_iwara_pill()
+        self.settings_page.refresh_login_status()
 
-        self.progress_bar.setValue(current)
-        title = get_cache_manager().cache.get(url, {}).get("title", "未知")
-        status = "成功" if success else "失败"
-        logger.info(f"修复进度: [{current}/{total}] {status} - {title}")
-
-    def _on_fix_cache_done(self, success_count: int, fail_count: int):
-        """修复缓存完成回调（主线程安全）"""
-        self._button_fix_cache.setEnabled(True)
-        QMessageBox.information(
-            self,
-            "修复完成",
-            f"修复完成:\n  成功: {success_count}\n  失败: {fail_count}",
+    def _setup_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(
+            lambda: (self.switch_page(0), self.explore_page.focus_search())
         )
-        # 刷新视频列表显示
-        self._on_update_tree()
+        QShortcut(QKeySequence("Ctrl+1"), self).activated.connect(
+            lambda: self.switch_page(0)
+        )
+        QShortcut(QKeySequence("Ctrl+2"), self).activated.connect(
+            lambda: self.switch_page(1)
+        )
+        QShortcut(QKeySequence("Ctrl+3"), self).activated.connect(
+            lambda: self.switch_page(2)
+        )
+        QShortcut(QKeySequence("Ctrl+4"), self).activated.connect(
+            lambda: self.switch_page(3)
+        )
+        QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(
+            lambda: self.explore_page.download_selected()
+            if self.pages_stack.currentIndex() == 0
+            else None
+        )
 
-    # ================================================================
-    # 事件处理 - 视频列表交互
-    # ================================================================
-    def _on_item_double_clicked(self, item, column):
-        """双击视频列表项：在Edge隐私模式中打开视频页面"""
-        if column == 5:  # "操作"列
-            video: Optional[AnyVideo] = item.data(
-                0, Qt.ItemDataRole.UserRole
+    def switch_page(self, index: int) -> None:
+        self.pages_stack.setCurrentIndex(index)
+        self._update_nav_active(index)
+        if index == 2:
+            self.favorites_page.refresh_list()
+        elif index == 3:
+            self.settings_page.refresh_cache_stats()
+            self.settings_page.refresh_login_status()
+
+    def _update_nav_active(self, active_idx: int) -> None:
+        for idx, btn in enumerate(self._nav_buttons):
+            btn.setProperty("active", "true" if idx == active_idx else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _on_platform_changed(self, source: str) -> None:
+        self._settings_mgr.settings["source"] = source
+        self._settings_mgr.save()
+        self._sync_source(source)
+        label = "Iwara.tv" if source == "iwara" else "Hanime1.me"
+        self.lbl_footer_status.setText(f"当前平台: {label}")
+
+    def _sync_source(self, source: str) -> None:
+        self.explore_page.set_source(source)
+        self.favorites_page.set_source(source)
+        label = "Iwara.tv" if source == "iwara" else "Hanime1.me"
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} · {label}")
+
+    def _on_search_author_from_favorites(self, author: str, source: str) -> None:
+        if source != self.platform_switch.current_key():
+            self.platform_switch.set_current_key(source, emit_signal=True)
+        self.switch_page(0)
+        self.explore_page.search_author(author, source=source)
+
+    def _on_toggle_theme(self) -> None:
+        palette = self.theme_manager.toggle_theme()
+        self._settings_mgr.settings["theme"] = palette.name
+        self._settings_mgr.save()
+
+    def _on_theme_requested(self, theme_name: str) -> None:
+        palette = self.theme_manager.set_theme(theme_name)
+        self._settings_mgr.settings["theme"] = palette.name
+        self._settings_mgr.save()
+
+    def _apply_theme(self, palette: ThemePalette) -> None:
+        app = QApplication.instance()
+        qss = build_stylesheet(palette)
+        if app is not None:
+            app.setStyleSheet(qss)  # type: ignore[union-attr]
+        else:
+            self.setStyleSheet(qss)
+
+        apply_win11_titlebar_theme(int(self.winId()), palette.is_dark)
+
+        self.emblem.set_palette(palette)
+        self.platform_switch.set_palette(palette)
+        self.footer_progress.set_palette(palette)
+        self.toast_manager.set_palette(palette)
+        self.explore_page.set_palette(palette)
+        self.downloads_page.set_palette(palette)
+        self.favorites_page.set_palette(palette)
+        self.settings_page.set_palette(palette)
+
+        self.btn_theme_toggle.setText("☾ 深色" if palette.is_dark else "☀ 浅色")
+        self._refresh_iwara_pill()
+
+    def _refresh_iwara_pill(self) -> None:
+        s = self._settings_mgr.settings
+        has_creds = bool(s.get("iwara_email") and s.get("iwara_password"))
+        p = self.theme_manager.palette
+        if has_creds:
+            self.btn_iwara_pill.setText("● Iwara 账号已配置")
+            self.btn_iwara_pill.setStyleSheet(f"color: {p.success}; text-align: left;")
+        else:
+            self.btn_iwara_pill.setText("○ Iwara 未配置账号")
+            self.btn_iwara_pill.setStyleSheet(f"color: {p.text_muted}; text-align: left;")
+
+    def _on_queue_stats(
+        self, active: int, queued: int, completed: int, failed: int
+    ) -> None:
+        running = active + queued
+        if running > 0:
+            self.btn_nav_downloads.setText(f"↓  下载队列 ({running})")
+            self.btn_footer_queue.setText(f"下载中 {active} · 排队 {queued}")
+            self.footer_progress.show()
+        else:
+            self.btn_nav_downloads.setText("↓  下载队列")
+            self.btn_footer_queue.setText(
+                f"已完成 {completed}" if completed > 0 else "队列空闲"
             )
-            if video:
-                logger.info(
-                    f"使用Edge InPrivate模式打开视频页面: {video.direct_url}"
-                )
-                try:
-                    subprocess.Popen(
-                        [EDGE_FILE, "--inprivate", video.direct_url]
-                    )
-                except Exception as e:
-                    logger.error(f"打开Edge失败: {e}")
-                    QMessageBox.warning(self, "错误", f"打开Edge失败: {e}")
+            self.footer_progress.hide()
 
-    def _on_author_counts_updated(self, counts: dict[str, int]):
-        """收藏夹作者计数更新信号处理"""
-        pass  # 信号由FavorWindow消费
+    def _on_task_updated_footer(self, _task) -> None:
+        tasks = self.download_manager.tasks()
+        active_tasks = [t for t in tasks if t.status.value == "downloading"]
+        if active_tasks:
+            avg_pct = sum(t.progress for t in active_tasks) / len(active_tasks)
+            self.footer_progress.setValue(avg_pct)
+            first = active_tasks[0]
+            speed_part = f" ({first.speed})" if first.speed else ""
+            self.lbl_footer_status.setText(
+                f"正在下载: {first.title}{speed_part}"
+            )
+        else:
+            self.lbl_footer_status.setText("就绪 · 按 Ctrl+F 快速搜索")
 
-    # ================================================================
-    # 公共方法
-    # ================================================================
-    def start_search(self):
-        """外部可调用的搜索方法（供收藏夹窗口使用）"""
-        self._on_start_search()
+    def closeEvent(self, event) -> None:  # noqa: N802
+        active, queued, _, _ = self.download_manager.get_stats()
+        if active + queued > 0:
+            reply = QMessageBox.question(
+                self,
+                "确认退出",
+                f"当前仍有 {active + queued} 个下载任务未完成，确定要取消并退出吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.download_manager.cancel_all()
 
-    def open_video_page(self, url: str):
-        """在Edge隐私模式中打开指定URL
-        
-        :param url: 要打开的URL
-        """
-        logger.info(f"使用Edge InPrivate模式打开: {url}")
         try:
-            subprocess.Popen([EDGE_FILE, "--inprivate", url])
-        except Exception as e:
-            logger.error(f"打开Edge失败: {e}")
-            QMessageBox.warning(self, "错误", f"打开Edge失败: {e}")
+            get_cache_manager().flush()
+        except Exception:
+            pass
+        try:
+            get_browser_engine().close()
+        except Exception:
+            pass
 
-
-# ================================================================
-# 应用入口函数
-# ================================================================
-def main():
-    """启动GUI应用"""
-    app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
-    sys.exit(app.exec_())
+        event.accept()

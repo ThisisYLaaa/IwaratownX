@@ -1,35 +1,29 @@
-"""单例模式工具模块
-提供单例装饰器，确保类在整个应用中只被实例化一次。
-"""
+"""线程安全的单例模式工具模块"""
 
+from __future__ import annotations
+
+import threading
 from functools import wraps
 from typing import Any, Callable, Dict
 
 
-def singleton(cls: type) -> Callable:
-    """单例模式装饰器
-    
-    将普通类转换为单例模式，多次调用返回同一个实例。
-    
-    :param cls: 要装饰的类
-    :return: 获取单例实例的可调用对象
-    
-    使用示例::
-        @singleton
-        class MyManager:
-            def __init__(self):
-                self.data = {}
-        
-        mgr1 = MyManager()
-        mgr2 = MyManager()
-        assert mgr1 is mgr2  # 同一个实例
-    """
+def singleton(cls: type) -> Callable[..., Any]:
+    """线程安全单例装饰器，支持通过 ``reset()`` 重置实例（便于测试）。"""
     instances: Dict[type, Any] = {}
+    lock = threading.RLock()
 
     @wraps(cls)
     def get_instance(*args: Any, **kwargs: Any) -> Any:
         if cls not in instances:
-            instances[cls] = cls(*args, **kwargs)
+            with lock:
+                if cls not in instances:
+                    instances[cls] = cls(*args, **kwargs)
         return instances[cls]
 
+    def reset_instance() -> None:
+        with lock:
+            instances.pop(cls, None)
+
+    get_instance.reset = reset_instance  # type: ignore[attr-defined]
+    get_instance._wrapped_cls = cls  # type: ignore[attr-defined]
     return get_instance

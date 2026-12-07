@@ -1,22 +1,25 @@
 """日志工具模块
-提供统一的日志记录功能，支持彩色输出和图标。
+提供统一的日志记录功能，支持彩色控制台输出和回调监听。
 """
 
-import logging
-from colorama import Fore, Back, Style, init
+from __future__ import annotations
 
-# 初始化colorama（自动重置颜色）
+import logging
+import threading
+from typing import Callable, List
+
+from colorama import Back, Fore, Style, init
+
 init(autoreset=True)
+
+_LOG_CALLBACKS_LOCK = threading.Lock()
+_LOG_CALLBACKS: List[Callable[[str, str, str], None]] = []
 
 
 class LogFormatter(logging.Formatter):
-    """自定义日志格式化器
-    
-    为不同级别的日志添加颜色和图标，提升可读性。
-    """
+    """自定义彩色日志格式化器（不原地污染 LogRecord 字段）。"""
 
-    # 日志级别对应的图标
-    LOG_ICONS: dict = {
+    LOG_ICONS: dict[str, str] = {
         "DEBUG": "🔍",
         "INFO": "ℹ️",
         "WARNING": "⚠️",
@@ -24,8 +27,7 @@ class LogFormatter(logging.Formatter):
         "CRITICAL": "💥",
     }
 
-    # 日志级别对应的颜色
-    LOG_COLORS: dict = {
+    LOG_COLORS: dict[str, str] = {
         "DEBUG": Fore.CYAN,
         "INFO": Fore.WHITE,
         "WARNING": Fore.YELLOW,
@@ -33,63 +35,66 @@ class LogFormatter(logging.Formatter):
         "CRITICAL": Fore.RED + Back.WHITE + Style.BRIGHT,
     }
 
-    # 是否在日志消息末尾添加"喵"
-    ENABLE_MEOW: bool = False
-
     def format(self, record: logging.LogRecord) -> str:
-        """格式化日志记录
-        
-        :param record: 日志记录对象
-        :return: 格式化后的日志字符串
-        """
         level_name = record.levelname
-
-        # 添加图标
         icon = self.LOG_ICONS.get(level_name, "📝")
-        record.levelname = f"{icon} {level_name}"
-
-        # 添加颜色
         color = self.LOG_COLORS.get(level_name, "")
-        record.levelname = f"{color}{record.levelname}{Style.RESET_ALL}"
+        asctime = self.formatTime(record, self.datefmt)
+        message = record.getMessage()
 
-        # 为消息添加颜色和可选后缀
-        message_color = self.LOG_COLORS.get(level_name, "")
-        original_msg = record.getMessage()
+        level_tag = f"{color}{icon} {level_name}{Style.RESET_ALL}"
+        msg_text = f"{color}{message}{Style.RESET_ALL}" if color else message
+        formatted = f"{asctime} | {record.name} | {level_tag} | {msg_text}"
+        if record.exc_info:
+            formatted = f"{formatted}\n{self.formatException(record.exc_info)}"
+        return formatted
 
-        if "喵" not in original_msg:
-            meow_suffix = " 喵" if self.ENABLE_MEOW else ""
-        else:
-            meow_suffix = ""
 
-        if message_color:
-            record.msg = f"{message_color}{record.msg}{meow_suffix}{Style.RESET_ALL}"
-        else:
-            record.msg = f"{record.msg}{meow_suffix}"
+class _CallbackHandler(logging.Handler):
+    """将日志转发给已注册的 UI/监听回调。"""
 
-        return super().format(record)
+    def emit(self, record: logging.LogRecord) -> None:
+        with _LOG_CALLBACKS_LOCK:
+            callbacks = list(_LOG_CALLBACKS)
+        if not callbacks:
+            return
+        msg = record.getMessage()
+        for cb in callbacks:
+            try:
+                cb(record.levelname, record.name, msg)
+            except Exception:
+                pass
+
+
+_CALLBACK_HANDLER = _CallbackHandler()
+
+
+def register_log_callback(callback: Callable[[str, str, str], None]) -> None:
+    """注册全局日志回调 ``callback(level, logger_name, message)``。"""
+    with _LOG_CALLBACKS_LOCK:
+        if callback not in _LOG_CALLBACKS:
+            _LOG_CALLBACKS.append(callback)
+
+
+def unregister_log_callback(callback: Callable[[str, str, str], None]) -> None:
+    """取消注册日志回调。"""
+    with _LOG_CALLBACKS_LOCK:
+        if callback in _LOG_CALLBACKS:
+            _LOG_CALLBACKS.remove(callback)
 
 
 def get_logger(name: str, level: int = logging.INFO) -> logging.Logger:
-    """创建或获取指定名称的日志记录器
-    
-    如果记录器尚未配置处理器，会自动添加一个彩色控制台处理器。
-    
-    :param name: 日志记录器名称
-    :param level: 日志级别，默认为INFO
-    :return: 配置好的Logger实例
-    """
+    """获取指定名称的日志记录器。"""
     logger = logging.getLogger(name)
     logger.setLevel(level)
+    logger.propagate = False
 
-    # 避免重复添加处理器
     if not logger.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(
-            LogFormatter(
-                "%(asctime)s | %(name)s | %(levelname)s | %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            )
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(
+            LogFormatter(datefmt="%Y-%m-%d %H:%M:%S")
         )
-        logger.addHandler(handler)
+        logger.addHandler(stream_handler)
+        logger.addHandler(_CALLBACK_HANDLER)
 
     return logger
