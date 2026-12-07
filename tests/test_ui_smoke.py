@@ -1,17 +1,18 @@
-"""PySide6 Antigravity UI 冒烟测试（offscreen 模式下验证主窗口、四页面、主题与表格交互）。"""
+"""PySide6 Antigravity UI 冒烟测试（含默认最新上市排序、四页面与主题验证）。"""
 
 from __future__ import annotations
 
 import iwaratownx
 from iwaratownx.models.video import VideoHanime1
 from iwaratownx.ui.main_window import MainWindow
+from iwaratownx.ui.widgets.video_table import COL_TITLE
 
 
 def test_version_is_3_0_0():
     assert iwaratownx.__version__ == "3.0.0"
 
 
-def test_main_window_smoke(qapp, tmp_path):
+def test_main_window_smoke_and_default_sort(qapp, tmp_path):
     win = MainWindow()
     try:
         win.show()
@@ -38,15 +39,25 @@ def test_main_window_smoke(qapp, tmp_path):
         qapp.processEvents()
         assert "Hanime1" in win.windowTitle()
 
-        # 验证 ExplorePage 模型填充与本地过滤
+        # 验证默认排序（最新上市）：无日期新视频保持在首位，不被已知日期旧视频挤到后面
         win.switch_page(0)
         videos = [
+            VideoHanime1(
+                {
+                    "direct_url": "https://hanime1.me/watch?v=903",
+                    "parent_url": "https://hanime1.me/search",
+                    "author": "Gamma",
+                    "title": "[Gamma] Brand New Undated",
+                    "date": "",
+                    "duration": "05:00",
+                }
+            ),
             VideoHanime1(
                 {
                     "direct_url": "https://hanime1.me/watch?v=901",
                     "parent_url": "https://hanime1.me/search",
                     "author": "Alpha",
-                    "title": "[Alpha] First Clip",
+                    "title": "[Alpha] Older Dated",
                     "date": "2026-09-01",
                     "duration": "04:10",
                 }
@@ -56,7 +67,7 @@ def test_main_window_smoke(qapp, tmp_path):
                     "direct_url": "https://hanime1.me/watch?v=902",
                     "parent_url": "https://hanime1.me/search",
                     "author": "Beta",
-                    "title": "[Beta] Second Clip",
+                    "title": "[Beta] Newer Dated",
                     "date": "2026-09-02",
                     "duration": "02:30",
                 }
@@ -64,11 +75,31 @@ def test_main_window_smoke(qapp, tmp_path):
         ]
         win.explore_page._populate_table(videos)
         qapp.processEvents()
-        assert win.explore_page.proxy_model.rowCount() == 2
 
+        proxy = win.explore_page.proxy_model
+        assert proxy.rowCount() == 3
+        assert win.explore_page.sort_combo.currentData() == "default"
+        # 默认保持服务器返回顺序，无日期新视频排第 0 行
+        assert proxy.index(0, COL_TITLE).data() == "[Gamma] Brand New Undated"
+        assert proxy.index(1, COL_TITLE).data() == "[Alpha] Older Dated"
+
+        # 切换到按日期新→旧排序，有日期视频排前，无日期排后
+        date_desc_idx = win.explore_page.sort_combo.findData("date_desc")
+        win.explore_page.sort_combo.setCurrentIndex(date_desc_idx)
+        qapp.processEvents()
+        assert proxy.index(0, COL_TITLE).data() == "[Beta] Newer Dated"
+        assert proxy.index(2, COL_TITLE).data() == "[Gamma] Brand New Undated"
+
+        # 切回默认排序后，无日期新视频重新回到第 0 行
+        default_idx = win.explore_page.sort_combo.findData("default")
+        win.explore_page.sort_combo.setCurrentIndex(default_idx)
+        qapp.processEvents()
+        assert proxy.index(0, COL_TITLE).data() == "[Gamma] Brand New Undated"
+
+        # 本地过滤验证
         win.explore_page.filter_input.setText("Beta")
         qapp.processEvents()
-        assert win.explore_page.proxy_model.rowCount() == 1
+        assert proxy.rowCount() == 1
 
         # 验证 Toast 调用不报错
         win.toast_manager.show("测试通知", "success", duration_ms=100)

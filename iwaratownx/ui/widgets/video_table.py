@@ -102,7 +102,7 @@ class VideoTableModel(QAbstractTableModel):
         downloaded: Optional[bool] = None,
         task: Optional[DownloadTask] = None,
     ) -> None:
-        """精确更新单行状态，不破坏滚动位置与当前选中。"""
+        """精确更新单行状态（含下载后回填的日期），不破坏滚动位置与当前选中。"""
         row = self._url_to_row.get(direct_url)
         if row is None:
             return
@@ -112,8 +112,9 @@ class VideoTableModel(QAbstractTableModel):
             self._task_map[direct_url] = task
             if task.status == DownloadStatus.COMPLETED:
                 self._downloaded_map[direct_url] = True
-        idx = self.index(row, COL_STATUS)
-        self.dataChanged.emit(idx, idx)
+        left = self.index(row, 0)
+        right = self.index(row, len(COLUMNS) - 1)
+        self.dataChanged.emit(left, right)
 
     def video_at(self, row: int) -> Optional[AnyVideo]:
         if 0 <= row < len(self._videos):

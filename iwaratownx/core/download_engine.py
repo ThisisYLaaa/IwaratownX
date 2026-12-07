@@ -49,18 +49,16 @@ class DownloadEngine:
         if cancel_event and cancel_event.is_set():
             return False
 
-        # 修复核心 Bug：仅当缺少有效 YYYY-MM-DD 日期时才联网抓取详情页，绝不用 [Author] 覆盖日期
+        # 确保获取有效 YYYY-MM-DD 日期，再生成标准 [YYYY-MM-DD]标题.mp4 文件名
         if not is_valid_date(video.date):
             if progress_callback:
                 progress_callback(0.0, "", "获取发布日期...")
             if not video.update_date_from_url():
                 logger.error(f"[{video.title}] 无法获取上传日期")
                 return False
-        else:
-            video.stitle = f"[{video.date}]{video.title}.mp4"
 
         os.makedirs(video.download_path, exist_ok=True)
-        save_path = os.path.join(video.download_path, video.stitle)
+        save_path = os.path.join(video.download_path, video.filename)
 
         if os.path.exists(save_path):
             logger.info(f"[{video.title}] 文件已存在，跳过下载")
@@ -133,7 +131,7 @@ class DownloadEngine:
             return video.direct_url
 
         download_link = get_browser_engine().get_download_link(
-            video.direct_url, video.stitle
+            video.direct_url, video.filename or video.title
         )
         if not download_link:
             logger.error(f"[{video.title}] 无法获取下载链接")

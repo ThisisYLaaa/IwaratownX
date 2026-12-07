@@ -1,5 +1,5 @@
 """缓存管理器模块
-负责管理视频元数据的本地缓存、v2 -> v3 自动迁移和异常日期修复。
+精简存储视频 URL -> {date, title} 映射，负责 v2 -> v3 迁移及历史异常日期/重复前缀修复。
 """
 
 from __future__ import annotations
@@ -11,7 +11,11 @@ import threading
 from typing import Callable, Dict, List, Optional, Tuple
 
 from iwaratownx.config.settings import CACHE_FILE, ElementTags, LEGACY_CACHE_FILE
-from iwaratownx.models.video import is_valid_date
+from iwaratownx.models.video import (
+    build_video_filename,
+    is_valid_date,
+    strip_leading_date,
+)
 from iwaratownx.utils import atomic_write_json, get_logger, singleton
 
 logger = get_logger("CacheManager")
@@ -22,7 +26,7 @@ _DUPLICATE_DATE_PATTERN = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\[\1\]")
 
 @singleton
 class CacheManager:
-    """线程安全的视频元数据缓存管理器（单例模式）。"""
+    """线程安全的视频日期精简缓存管理器（单例模式）。"""
 
     def __init__(
         self,
@@ -107,7 +111,7 @@ class CacheManager:
             return dict(entry) if entry else {}
 
     def set_cache(self, videos: list, auto_save: bool = True) -> None:
-        """将视频元数据增量合并到缓存中。"""
+        """以精简格式（仅 ``date`` 与 ``title``）合并更新缓存，剔除冗余字段。"""
         if not videos:
             return
         with self._lock:
@@ -115,27 +119,38 @@ class CacheManager:
                 url = getattr(video, "direct_url", "")
                 if not url:
                     continue
-                entry = self.cache.setdefault(url, {})
-                for key, value in video.__dict__.items():
-                    if not value:
-                        continue
-                    # 防止无效 date 覆盖已有有效日期
-                    if key == "date" and not is_valid_date(str(value)):
-                        continue
-                    entry[key] = value
-                self._dirty = True
+
+                raw_date = str(getattr(video, "date", "") or "").strip()
+                clean_title = strip_leading_date(
+                    str(getattr(video, "title", "") or "")
+                )
+
+                old_entry = self.cache.get(url) or {}
+                old_date = str(old_entry.get("date", "") or "").strip()
+                final_date = (
+                    raw_date
+                    if is_valid_date(raw_date)
+                    else (old_date if is_valid_date(old_date) else "")
+                )
+                final_title = clean_title or strip_leading_date(
+                    str(old_entry.get("title", "") or "")
+                )
+
+                slim: Dict[str, str] = {}
+                if final_date:
+                    slim["date"] = final_date
+                if final_title:
+                    slim["title"] = final_title
+
+                if slim:
+                    self.cache[url] = slim
+                    self._dirty = True
 
             if auto_save:
                 self.save()
 
     def find_invalid_dates(self) -> List[Tuple[str, str, str]]:
-        """查找缓存中日期或文件名有异常的条目。
-
-        检测三种错误：
-        1. ``bad_date``: date 非空但不符合 YYYY-MM-DD 格式
-        2. ``duplicate_stitle``: stitle 含重复日期前缀 ``[date][date]``
-        3. ``local_dup_file``: 缓存已正确，但本地目录下仍有重复日期文件
-        """
+        """查找缓存中历史遗留的异常日期或重复日期前缀文件。"""
         invalid: List[Tuple[str, str, str]] = []
         dir_cache: Dict[str, List[str]] = {}
 
@@ -158,7 +173,7 @@ class CacheManager:
                     invalid.append((url, "duplicate_stitle", dup_match.group(1)))
                     continue
 
-            if date and _DATE_PATTERN.match(date) and stitle:
+            if date and _DATE_PATTERN.match(date):
                 download_path = str(data.get("download_path", "") or "")
                 if download_path and os.path.isdir(download_path):
                     if download_path not in dir_cache:
@@ -174,25 +189,29 @@ class CacheManager:
 
         return invalid
 
-    def _rebuild_stitle(self, url: str, correct_date: str) -> Tuple[str, str]:
-        """用正确日期重建 stitle 并重命名本地重复前缀文件。"""
+    def _rename_duplicate_local_file(
+        self, url: str, correct_date: str
+    ) -> str:
+        """统一使用 ``build_video_filename`` 重建标准文件名并修复本地重复日期前缀文件。"""
         with self._lock:
             entry = self.cache[url]
-            old_stitle = str(entry.get("stitle", "") or "")
-            title = str(entry.get("title", "") or "")
-            new_stitle = f"[{correct_date}]{title}.mp4" if title else ""
-
-            if not new_stitle:
-                return old_stitle, new_stitle
-
-            if new_stitle != old_stitle:
-                entry["stitle"] = new_stitle
-                self._dirty = True
-
+            clean_title = strip_leading_date(str(entry.get("title", "") or ""))
             download_path = str(entry.get("download_path", "") or "")
+            new_filename = build_video_filename(
+                clean_title, correct_date, allow_undated=False
+            )
 
-        if download_path and os.path.isdir(download_path):
-            new_file = os.path.join(download_path, new_stitle)
+            # 将条目瘦身回标准格式
+            slim: Dict[str, str] = {}
+            if is_valid_date(correct_date):
+                slim["date"] = correct_date
+            if clean_title:
+                slim["title"] = clean_title
+            self.cache[url] = slim
+            self._dirty = True
+
+        if new_filename and download_path and os.path.isdir(download_path):
+            new_file = os.path.join(download_path, new_filename)
             if not os.path.exists(new_file):
                 dup_prefix = f"[{correct_date}][{correct_date}]"
                 try:
@@ -201,14 +220,14 @@ class CacheManager:
                             old_file = os.path.join(download_path, fname)
                             try:
                                 os.rename(old_file, new_file)
-                                logger.info(f"文件重命名: {fname} -> {new_stitle}")
+                                logger.info(f"文件重命名: {fname} -> {new_filename}")
                             except OSError as e:
                                 logger.warning(f"文件重命名失败: {e}")
                             break
                 except OSError as e:
                     logger.warning(f"扫描目录失败: {e}")
 
-        return old_stitle, new_stitle
+        return new_filename
 
     def fix_invalid_dates(
         self,
@@ -238,18 +257,17 @@ class CacheManager:
 
             if error_type in ("duplicate_stitle", "local_dup_file"):
                 try:
-                    self._rebuild_stitle(url, error_value)
+                    self._rename_duplicate_local_file(url, error_value)
                     success_count += 1
                     ok = True
                 except Exception as e:
-                    logger.error(f"[{idx}/{total}] 重建 stitle 失败 ({title}): {e}")
+                    logger.error(f"[{idx}/{total}] 修复本地文件名失败 ({title}): {e}")
                     fail_count += 1
                     ok = False
                 if progress_callback:
                     progress_callback(idx, total, url, ok)
                 continue
 
-            # bad_date: 访问详情页提取正确日期
             ok = False
             try:
                 soup = get_data_manager().get_soup(
@@ -263,10 +281,7 @@ class CacheManager:
                         )
                         if match and is_valid_date(match.group()):
                             correct_date = match.group()
-                            with self._lock:
-                                self.cache[url]["date"] = correct_date
-                                self._dirty = True
-                            self._rebuild_stitle(url, correct_date)
+                            self._rename_duplicate_local_file(url, correct_date)
                             success_count += 1
                             ok = True
             except Exception as e:

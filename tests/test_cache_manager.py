@@ -1,4 +1,4 @@
-"""测试 CacheManager 延迟保存、v2 迁移及三类异常日期检测修复。"""
+"""测试 CacheManager 精简缓存、延迟保存、v2 迁移及异常日期/重复前缀修复。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from iwaratownx.core.cache_manager import CacheManager
 from iwaratownx.models.video import VideoHanime1
 
 
-def test_legacy_cache_migration_and_deferred_flush(tmp_path):
+def test_legacy_cache_migration_and_slim_flush(tmp_path):
     CacheManager.reset()
     legacy = tmp_path / "iwtx_cache_2.0.0.json"
     legacy.write_text(
@@ -33,16 +33,20 @@ def test_legacy_cache_migration_and_deferred_flush(tmp_path):
             "direct_url": "https://hanime1.me/watch?v=2",
             "parent_url": "https://hanime1.me/search?query=a",
             "author": "AuthorB",
-            "title": "[AuthorB] Second",
+            "title": "[2026-02-14][AuthorB] Second",
             "date": "2026-02-14",
+            "view": 12345,
+            "duration": "04:00",
         }
     )
     cm.set_cache([v], auto_save=False)
-    assert "https://hanime1.me/watch?v=2" in cm.cache
-    # flush 写入磁盘
     cm.flush()
     reloaded = json.loads(new_cache.read_text(encoding="utf-8"))
-    assert reloaded["https://hanime1.me/watch?v=2"]["date"] == "2026-02-14"
+    # 精简缓存仅保留 date 和剥离日期前缀的 title，不存冗余字段
+    assert reloaded["https://hanime1.me/watch?v=2"] == {
+        "date": "2026-02-14",
+        "title": "[AuthorB] Second",
+    }
 
 
 def test_find_and_fix_duplicate_stitle_and_local_file(tmp_path):
@@ -79,8 +83,12 @@ def test_find_and_fix_duplicate_stitle_and_local_file(tmp_path):
     assert kinds["https://hanime1.me/watch?v=10"] == "duplicate_stitle"
     assert kinds["https://hanime1.me/watch?v=11"] == "bad_date"
 
-    cm._rebuild_stitle("https://hanime1.me/watch?v=10", "2026-03-01")
+    new_name = cm._rename_duplicate_local_file("https://hanime1.me/watch?v=10", "2026-03-01")
+    assert new_name == "[2026-03-01]MyVideo.mp4"
     fixed_file = dl_dir / "[2026-03-01]MyVideo.mp4"
     assert fixed_file.exists()
     assert not dup_file.exists()
-    assert cm.cache["https://hanime1.me/watch?v=10"]["stitle"] == "[2026-03-01]MyVideo.mp4"
+    assert cm.cache["https://hanime1.me/watch?v=10"] == {
+        "date": "2026-03-01",
+        "title": "MyVideo",
+    }

@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QCompleter,
     QFrame,
     QHBoxLayout,
@@ -77,6 +78,7 @@ class ExplorePage(QWidget):
         }
         self._search_cancel_event: Optional[threading.Event] = None
         self._is_searching: bool = False
+        self._syncing_sort: bool = False
 
         self._build_ui()
         self._connect_signals()
@@ -103,6 +105,21 @@ class ExplorePage(QWidget):
         title_col.addWidget(self.lbl_subtitle)
         header_row.addLayout(title_col)
         header_row.addStretch()
+
+        self.sort_combo = QComboBox()
+        self.sort_combo.setMinimumWidth(176)
+        self.sort_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sort_combo.setToolTip("选择列表排序方式，默认保持站点「最新上市」原始顺序")
+        for key, label in (
+            ("default", "默认排序（最新上市）"),
+            ("date_desc", "发布日期（新→旧）"),
+            ("date_asc", "发布日期（旧→新）"),
+            ("status_asc", "状态（未下载优先）"),
+            ("pop_desc", "热度（高→低）"),
+            ("dur_desc", "时长（长→短）"),
+        ):
+            self.sort_combo.addItem(label, key)
+        header_row.addWidget(self.sort_combo)
 
         self.lbl_result_badge = QLabel("0 个结果")
         self.lbl_result_badge.setProperty("role", "pill")
@@ -247,7 +264,9 @@ class ExplorePage(QWidget):
 
         header = self.table_view.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSortIndicatorShown(True)
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        header.setSortIndicatorShown(False)
+        self.proxy_model.sort(-1)
         header.setSectionResizeMode(COL_DATE, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(COL_TITLE, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(COL_AUTHOR, QHeaderView.ResizeMode.Interactive)
@@ -266,6 +285,10 @@ class ExplorePage(QWidget):
     def _connect_signals(self) -> None:
         self.btn_search.clicked.connect(self._on_search_button_clicked)
         self.search_input.returnPressed.connect(self.start_search)
+        self.sort_combo.currentIndexChanged.connect(self._on_sort_combo_changed)
+        self.table_view.horizontalHeader().sortIndicatorChanged.connect(
+            self._on_header_sort_changed
+        )
         self.filter_input.textChanged.connect(self.proxy_model.set_filter_text)
         self.status_filter.current_changed.connect(
             lambda _idx, key: self.proxy_model.set_status_filter(key)
@@ -430,10 +453,62 @@ class ExplorePage(QWidget):
                 task_map[v.direct_url] = t
 
         self.table_model.set_videos(videos, task_map=task_map)
+        self._apply_sort_mode(self.sort_combo.currentData() or "default")
         self.content_stack.setCurrentIndex(1 if videos else 0)
         self._refresh_summary_pills()
         self._update_selection_buttons()
         self._update_favorite_button_state()
+
+    def _on_sort_combo_changed(self, _index: int) -> None:
+        if self._syncing_sort:
+            return
+        self._apply_sort_mode(self.sort_combo.currentData() or "default")
+
+    def _on_header_sort_changed(self, logical_index: int, order: Qt.SortOrder) -> None:
+        if self._syncing_sort or logical_index < 0:
+            return
+        self._syncing_sort = True
+        try:
+            self.table_view.horizontalHeader().setSortIndicatorShown(True)
+            preset_map = {
+                (COL_DATE, Qt.SortOrder.DescendingOrder): "date_desc",
+                (COL_DATE, Qt.SortOrder.AscendingOrder): "date_asc",
+                (COL_STATUS, Qt.SortOrder.AscendingOrder): "status_asc",
+                (COL_POPULARITY, Qt.SortOrder.DescendingOrder): "pop_desc",
+                (COL_DURATION, Qt.SortOrder.DescendingOrder): "dur_desc",
+            }
+            matched = preset_map.get((logical_index, order))
+            if matched:
+                idx = self.sort_combo.findData(matched)
+                if idx >= 0:
+                    self.sort_combo.setCurrentIndex(idx)
+        finally:
+            self._syncing_sort = False
+
+    def _apply_sort_mode(self, mode_key: str) -> None:
+        header = self.table_view.horizontalHeader()
+        self._syncing_sort = True
+        try:
+            if mode_key == "default":
+                header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+                header.setSortIndicatorShown(False)
+                self.proxy_model.sort(-1)
+                return
+
+            mode_map = {
+                "date_desc": (COL_DATE, Qt.SortOrder.DescendingOrder),
+                "date_asc": (COL_DATE, Qt.SortOrder.AscendingOrder),
+                "status_asc": (COL_STATUS, Qt.SortOrder.AscendingOrder),
+                "pop_desc": (COL_POPULARITY, Qt.SortOrder.DescendingOrder),
+                "dur_desc": (COL_DURATION, Qt.SortOrder.DescendingOrder),
+            }
+            col, order = mode_map.get(
+                mode_key, (COL_DATE, Qt.SortOrder.DescendingOrder)
+            )
+            header.setSortIndicatorShown(True)
+            self.table_view.sortByColumn(col, order)
+        finally:
+            self._syncing_sort = False
 
     def _refresh_summary_pills(self) -> None:
         total, undownloaded, downloaded = self.table_model.counts_summary()

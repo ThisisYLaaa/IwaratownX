@@ -1,5 +1,5 @@
 """视频数据模型模块
-定义 VideoHanime1、VideoIwara 以及文件/时长/批量检测工具函数。
+定义 VideoHanime1、VideoIwara 以及统一的日期前缀命名、时长与磁盘优先批量检测工具。
 """
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime
 import os
 import re
-from typing import Dict, Iterable, Optional, Union
+from typing import Dict, Iterable, Optional, Tuple, Union
 
 from bs4 import BeautifulSoup
 
@@ -16,10 +16,13 @@ from iwaratownx.utils import get_logger
 
 logger = get_logger("VideoModel")
 
-# 日期格式校验：YYYY-MM-DD
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".ts"}
+
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATE_IN_TEXT_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ILLEGAL_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_LEADING_DATE_PREFIX_RE = re.compile(r"^(?:\[\d{4}-\d{2}-\d{2}\]\s*)+")
+_LOCAL_DATED_FILE_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*(.+)$")
 
 
 def sanitize_filename(name: str, fallback: str = "Untitled") -> str:
@@ -38,6 +41,43 @@ def is_valid_date(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def strip_leading_date(title: str) -> str:
+    """剥离标题开头一个或多个 ``[YYYY-MM-DD]`` 前缀（保留 ``[作者名]`` 等其他方括号）。"""
+    return _LEADING_DATE_PREFIX_RE.sub("", (title or "").strip()).strip()
+
+
+def build_video_filename(
+    title: str,
+    date: str = "",
+    ext: str = ".mp4",
+    allow_undated: bool = False,
+) -> str:
+    """生成统一规范的本地视频文件名：``[YYYY-MM-DD]标题.mp4``。
+
+    :param title: 视频标题（自动剥离重复日期前缀并清理非法字符）
+    :param date: 上传日期 ``YYYY-MM-DD``
+    :param ext: 扩展名，默认 ``.mp4``
+    :param allow_undated: 为 False 且缺少合法日期时返回空字符串
+    """
+    clean_title = sanitize_filename(strip_leading_date(title))
+    if is_valid_date(date):
+        return f"[{date}]{clean_title}{ext}"
+    if allow_undated:
+        return f"{clean_title}{ext}"
+    return ""
+
+
+def parse_local_video_filename(filename: str) -> Optional[Tuple[str, str]]:
+    """解析本地视频文件名，返回 ``(日期或空串, 纯标题)``；非视频文件（如 ``.part``）返回 None。"""
+    stem, ext = os.path.splitext(filename)
+    if ext.lower() not in VIDEO_EXTENSIONS:
+        return None
+    match = _LOCAL_DATED_FILE_RE.match(stem)
+    if match and is_valid_date(match.group(1)):
+        return match.group(1), strip_leading_date(match.group(2))
+    return "", strip_leading_date(stem)
 
 
 def parse_duration_seconds(duration: Union[int, float, str, None]) -> int:
@@ -75,34 +115,67 @@ def format_duration(duration: Union[int, float, str, None]) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-def check_downloaded_batch(videos: Iterable[Union["VideoHanime1", "VideoIwara"]]) -> Dict[str, bool]:
-    """按目录分组执行一次 ``os.scandir`` 批量检测下载状态，避免逐条 stat 卡顿。"""
+def check_downloaded_batch(
+    videos: Iterable[Union["VideoHanime1", "VideoIwara"]],
+) -> Dict[str, bool]:
+    """磁盘优先的批量下载状态检测（按目录一次 ``os.scandir``）。
+
+    不仅比对标准命名 ``[YYYY-MM-DD]标题.mp4``，还能直接识别磁盘上已有日期前缀文件，
+    当缓存缺失时自动把磁盘文件里的 ``YYYY-MM-DD`` 回填到 ``video.date``。
+    """
     grouped: Dict[str, list] = {}
     result: Dict[str, bool] = {}
 
     for video in videos:
-        url = video.direct_url
-        if not video.stitle or video.stitle == "no_date":
-            result[url] = False
-            continue
         grouped.setdefault(video.download_path, []).append(video)
 
     for folder, items in grouped.items():
         if not folder or not os.path.isdir(folder):
             for v in items:
+                v._matched_local_filename = ""
                 result[v.direct_url] = False
             continue
+
+        exact_by_lower: Dict[str, str] = {}
+        by_title: Dict[str, Tuple[str, str]] = {}
+
         try:
-            existing_names = {
-                entry.name
-                for entry in os.scandir(folder)
-                if entry.is_file()
-            }
+            for entry in os.scandir(folder):
+                if not entry.is_file():
+                    continue
+                parsed = parse_local_video_filename(entry.name)
+                if parsed is None:
+                    continue
+                exact_by_lower[entry.name.casefold()] = entry.name
+                parsed_date, clean_title = parsed
+                for key in (
+                    clean_title.casefold(),
+                    sanitize_filename(clean_title).casefold(),
+                ):
+                    existing = by_title.get(key)
+                    if existing is None or (parsed_date and not existing[0]):
+                        by_title[key] = (parsed_date, entry.name)
         except OSError:
-            existing_names = set()
+            pass
 
         for v in items:
-            result[v.direct_url] = v.stitle in existing_names
+            v._matched_local_filename = ""
+            expected_name = v.filename
+            if expected_name and expected_name.casefold() in exact_by_lower:
+                v._matched_local_filename = exact_by_lower[expected_name.casefold()]
+                result[v.direct_url] = True
+                continue
+
+            title_key = sanitize_filename(strip_leading_date(v.title)).casefold()
+            matched = by_title.get(title_key) or by_title.get(v.title.casefold())
+            if matched:
+                parsed_date, actual_name = matched
+                v._matched_local_filename = actual_name
+                if not is_valid_date(v.date) and is_valid_date(parsed_date):
+                    v.date = parsed_date
+                result[v.direct_url] = True
+            else:
+                result[v.direct_url] = False
 
     return result
 
@@ -118,7 +191,7 @@ class VideoHanime1:
             self.direct_url: str = data["direct_url"]
             self.parent_url: str = data["parent_url"]
             self.author: str = str(data["author"]).strip()
-            self.title: str = sanitize_filename(str(data["title"]))
+            self.title: str = sanitize_filename(strip_leading_date(str(data["title"])))
 
             self.duration: Union[int, str] = data.get("duration", 0)
             self.duration_seconds: int = parse_duration_seconds(self.duration)
@@ -140,27 +213,42 @@ class VideoHanime1:
             safe_author = sanitize_filename(self.author, fallback="Unknown")
             base_dir = get_settings_manager().settings.get("download_path", "")
             self.download_path: str = os.path.join(base_dir, safe_author)
-
-            self.stitle: str = (
-                f"[{self.date}]{self.title}.mp4"
-                if is_valid_date(self.date)
-                else "no_date"
-            )
+            self._matched_local_filename: str = ""
         except KeyError as e:
             logger.error(f"创建 VideoHanime1 失败，缺少必要字段: {e}")
             raise
 
     @property
+    def filename(self) -> str:
+        """返回标准日期前缀文件名；无有效日期时返回空字符串。"""
+        return build_video_filename(self.title, self.date, allow_undated=False)
+
+    @property
+    def stitle(self) -> str:
+        """兼容旧属性名，始终根据当前 ``date`` 与 ``title`` 动态计算。"""
+        return self.filename or "no_date"
+
+    @property
     def local_file_path(self) -> str:
-        """返回本地目标视频完整路径。"""
-        return os.path.join(self.download_path, self.stitle)
+        """返回本地目标视频完整路径（优先使用磁盘已匹配文件名）。"""
+        return os.path.join(
+            self.download_path, self._matched_local_filename or self.stitle
+        )
 
     def is_downloaded(self) -> bool:
-        """检查本地视频文件是否已存在。"""
-        return self.stitle != "no_date" and os.path.exists(self.local_file_path)
+        """检查本地视频文件是否已存在（支持无缓存时的磁盘标题匹配）。"""
+        if self.filename and os.path.exists(
+            os.path.join(self.download_path, self.filename)
+        ):
+            return True
+        return check_downloaded_batch([self]).get(self.direct_url, False)
 
     def get(self, key: str, default: str = "") -> str:
         """兼容旧字典式属性访问。"""
+        if key == "stitle":
+            return self.stitle
+        if key == "filename":
+            return self.filename
         return self.__dict__.get(key, default)
 
     def get_updated_at_timestamp(self) -> float:
@@ -177,7 +265,6 @@ class VideoHanime1:
         from iwaratownx.core import get_cache_manager, get_data_manager
 
         if is_valid_date(self.date):
-            self.stitle = f"[{self.date}]{self.title}.mp4"
             return True
 
         soup: Optional[BeautifulSoup] = get_data_manager().get_soup(
@@ -195,7 +282,6 @@ class VideoHanime1:
             return False
 
         self.date = match.group()
-        self.stitle = f"[{self.date}]{self.title}.mp4"
         get_cache_manager().set_cache([self])
         return True
 
@@ -208,20 +294,21 @@ class VideoHanime1:
             return False
 
         self.date = match.group(1)
-        self.stitle = f"[{self.date}]{self.title}.mp4"
         get_cache_manager().set_cache([self])
         return True
 
 
 class VideoIwara:
-    """Iwara 视频数据模型，与 VideoHanime1 保持统一界面接口。"""
+    """Iwara 视频数据模型，与 VideoHanime1 保持统一文件名与接口。"""
 
     def __init__(self, data: dict, download_path: str = "") -> None:
         from iwaratownx.core import get_settings_manager
 
         self.source: str = "iwara"
         self.id: str = str(data["id"])
-        self.title: str = sanitize_filename(str(data.get("title", "") or ""))
+        self.title: str = sanitize_filename(
+            strip_leading_date(str(data.get("title", "") or ""))
+        )
 
         user_info = data.get("user") or {}
         self.author: str = str(user_info.get("name", "Unknown") or "Unknown").strip()
@@ -261,7 +348,9 @@ class VideoIwara:
             else "https://www.iwara.tv"
         )
         self.tags: list = [
-            tag["id"] for tag in (data.get("tags") or []) if isinstance(tag, dict) and "id" in tag
+            tag["id"]
+            for tag in (data.get("tags") or [])
+            if isinstance(tag, dict) and "id" in tag
         ]
 
         base_path = download_path or get_settings_manager().settings.get(
@@ -270,21 +359,31 @@ class VideoIwara:
         )
         safe_author = sanitize_filename(self.author, fallback="Unknown")
         self.download_path: str = os.path.join(base_path, safe_author)
+        self._matched_local_filename: str = ""
 
-        if self.date:
-            self.stitle: str = f"[{self.date}]{self.title}.mp4"
-        else:
-            self.stitle = f"{self.title}.mp4"
+    @property
+    def filename(self) -> str:
+        """返回标准日期前缀文件名（Iwara 无日期时允许回退纯标题）。"""
+        return build_video_filename(self.title, self.date, allow_undated=True)
+
+    @property
+    def stitle(self) -> str:
+        return self.filename
 
     @property
     def local_file_path(self) -> str:
-        """返回本地目标视频完整路径。"""
-        return os.path.join(self.download_path, self.stitle)
+        return os.path.join(
+            self.download_path, self._matched_local_filename or self.filename
+        )
 
     def is_downloaded(self) -> bool:
-        """检查本地视频文件是否已存在。"""
-        return os.path.exists(self.local_file_path)
+        if os.path.exists(os.path.join(self.download_path, self.filename)):
+            return True
+        return check_downloaded_batch([self]).get(self.direct_url, False)
 
     def get(self, key: str, default: str = "") -> str:
-        """兼容旧字典式属性访问。"""
+        if key == "stitle":
+            return self.stitle
+        if key == "filename":
+            return self.filename
         return self.__dict__.get(key, default)
